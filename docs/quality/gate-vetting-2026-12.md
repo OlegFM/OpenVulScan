@@ -27,7 +27,7 @@ Bead: ovs-tri.4. Purpose: decide which rules may block agent commits in the `ovs
 | Rule | Findings | TP | FP | Borderline | FP hunt | Verdict |
 |------|---------:|---:|---:|-----------:|---------|---------|
 | V3001 | 1 | 0 | 1 | 0 | - | exclude: flags-enum `1 << 1` flagged. Bead ovs-4pr |
-| V3004 | 1 | 1 | 0 | 0 | holds | **allow**: 1 TP, 0 FP. Risk (inactive `#if` branches) absent from this repo. Bead ovs-6v1 (p3) |
+| V3004 | 1 | 1 | 0 | 0 | holds | **allow**: 1 TP, 0 repo FP; probe-confirmed `#if` FP, absent in repo (n = 1, see section 3). Bead ovs-6v1 (p3) |
 | V3009 | 94 | 0 | 94 | 0 | - (spot-checked) | exclude: 100% FP, non-literal returns conflated. Bead ovs-g8o |
 | V3013 | 6 | 0 | 0 | 6 | contested | exclude: 0 repo FP but probe-confirmed FPs in ordinary C# (catch-all pattern, exhaustive bool switch, throw after switch, type dispatch); wrong metadata. Bead ovs-zat |
 | V3022 | 7 | 0 | 0 | 7 | contested | exclude: 0 repo FP (all `while (true)`) but many probe-confirmed FPs and wrong-polarity messages. Beads ovs-5vh, ovs-0td (p1) |
@@ -36,6 +36,9 @@ Bead: ovs-tri.4. Purpose: decide which rules may block agent commits in the `ovs
 | V3080 | 6 | 0 | 6 | 0 | - | exclude: property-pattern null check ignored. Bead ovs-cmk |
 | V3142 | 4 | 0 | 4 | 0 | - | exclude: compiler-synthesized dead block. Bead ovs-b97 |
 | 24 silent rules | 0 | - | - | - | - | out: no findings, nothing to vet |
+
+Rows with "0 repo FP" (V3013, V3022) are excluded because the FP hunt reproduced FPs in ordinary
+C# with probe projects; see section 3 for the decision rule.
 
 Silent rules (24): V3003, V3005, V3007, V3008, V3014, V3016, V3027, V3037, V3041, V3057, V3063,
 V3073, V3081, V3084, V3105, V3106, V3110, V3114, V3120, V3148, V3151, V3153, V3168, V3178.
@@ -73,11 +76,26 @@ V3073, V3081, V3084, V3105, V3106, V3110, V3114, V3120, V3148, V3151, V3153, V31
 Criterion (spec): *no confirmed FP and (>= 1 TP or a clear, narrow rule definition); rules with no
 findings stay out.*
 
-- V3004 meets it: 1 TP, 0 FP, and the adversarial hunt could not refute it. Its `#if` risk does not
-  occur in this repo.
-- V3013 and V3022 show 0 FP on this repo but fail the criterion: the FP hunt reproduced FPs in
-  ordinary C# (patterns above), and for a gate that blocks agents those count as confirmed FP. V3022
-  additionally emits wrong-polarity messages, and V3013 has 0 TP of 6.
+Decision rule applied to the probe-confirmed FPs: a probe-confirmed misfire in ordinary C# (a
+construct common in typical .NET code) counts as a confirmed FP and disqualifies the rule; a
+probe-confirmed misfire that needs an exotic construct absent from this repo is not disqualifying
+and is flagged here for the human instead.
+
+- V3004: 1 TP, 0 repo FP, and the adversarial hunt could not refute it. Its one probe-confirmed
+  misfire needs an inactive `#if` region inside exactly one branch (inverted `DEBUG`, target-framework
+  or custom symbols), which the hunt rates uncommon and which does not occur here (zero `#if`
+  directives, single target framework). Under the rule it is therefore a flagged risk, not a
+  disqualifying FP. **V3004 is admitted despite a probe-confirmed FP**; the human should weigh that at
+  H1. Evidence limit: the verdict rests on n = 1 (one finding, one TP), and that TP is the same
+  `if`/`else` that the message mislabels as a "conditional operator". The rule's definition is not
+  argued as narrow; admission is on the TP alone.
+- V3013: 0 repo FP, but the probe-confirmed misfires (`case var _` catch-all, exhaustive `bool`
+  switch, throw/return after the switch, type-pattern dispatch) are ordinary C#, so the rule is
+  disqualified. Its inactive-`#if` `default:` misfire alone would have fallen on the V3004 side of the
+  rule. It also has 0 TP of 6.
+- V3022: 0 repo FP (all `while (true)`), but the probe-confirmed misfires (try/catch success flag,
+  lambda/local-function captures, ref/out arguments, fields across await) are ordinary C#, so the
+  rule is disqualified. It additionally emits wrong-polarity messages.
 - All other firing rules have confirmed FP; silent rules have nothing to vet.
 
 A one-rule gate is thin. The allow-list is expected to grow as the FP beads below are fixed and the
@@ -90,7 +108,8 @@ rules are re-vetted with the same procedure. The human decides at checkpoint H1.
 
 ## 5. FP beads
 
-Priority 2 unless noted.
+Priority 2 unless noted. Minimal repros and root causes are in the bead descriptions
+(`bd show <id>`).
 
 | Rule | Bead | Pattern |
 |------|------|---------|

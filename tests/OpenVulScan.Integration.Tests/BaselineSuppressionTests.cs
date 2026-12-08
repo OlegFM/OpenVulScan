@@ -46,7 +46,7 @@ public class BaselineSuppressionTests
     {
         var diagnostics = new List<Diagnostic>
         {
-            CreateDiagnostic("V3001", "test.cs", 5, "int x = 1;")
+            CreateDiagnostic("V3001", "/r/test.cs", 5, "int x = 1;")
         };
         var fingerprint = BaselineFile.ComputeFingerprint(diagnostics[0]);
         var baseline = new List<BaselineEntry>
@@ -54,7 +54,7 @@ public class BaselineSuppressionTests
             new("V3001", "test.cs", 5, 1, fingerprint)
         };
 
-        var result = BaselineFilter.Apply(diagnostics, baseline);
+        var result = BaselineFilter.Apply(diagnostics, baseline, "/r", _ => true);
 
         Assert.Empty(result);
     }
@@ -64,7 +64,7 @@ public class BaselineSuppressionTests
     {
         var diagnostics = new List<Diagnostic>
         {
-            CreateDiagnostic("V3001", "test.cs", 8, "int x = 1;")
+            CreateDiagnostic("V3001", "/r/test.cs", 8, "int x = 1;")
         };
         var fingerprint = BaselineFile.ComputeFingerprint(diagnostics[0]);
         var baseline = new List<BaselineEntry>
@@ -72,17 +72,17 @@ public class BaselineSuppressionTests
             new("V3001", "test.cs", 5, 1, fingerprint)
         };
 
-        var result = BaselineFilter.Apply(diagnostics, baseline);
+        var result = BaselineFilter.Apply(diagnostics, baseline, "/r", _ => true);
 
         Assert.Empty(result);
     }
 
     [Fact]
-    public void MovedBy10LinesDoesNotSuppress()
+    public void MovedBy10LinesStillSuppresses()
     {
         var diagnostics = new List<Diagnostic>
         {
-            CreateDiagnostic("V3001", "test.cs", 15, "int x = 1;")
+            CreateDiagnostic("V3001", "/r/test.cs", 15, "int x = 1;")
         };
         var fingerprint = BaselineFile.ComputeFingerprint(diagnostics[0]);
         var baseline = new List<BaselineEntry>
@@ -90,9 +90,9 @@ public class BaselineSuppressionTests
             new("V3001", "test.cs", 5, 1, fingerprint)
         };
 
-        var result = BaselineFilter.Apply(diagnostics, baseline);
+        var result = BaselineFilter.Apply(diagnostics, baseline, "/r", _ => true);
 
-        Assert.Single(result);
+        Assert.Empty(result);
     }
 
     [Fact]
@@ -100,14 +100,14 @@ public class BaselineSuppressionTests
     {
         var diagnostics = new List<Diagnostic>
         {
-            CreateDiagnostic("V3001", "test.cs", 5, "int y = 2;")
+            CreateDiagnostic("V3001", "/r/test.cs", 5, "int y = 2;")
         };
         var baseline = new List<BaselineEntry>
         {
             new("V3001", "test.cs", 5, 1, "OLDHASH1")
         };
 
-        var result = BaselineFilter.Apply(diagnostics, baseline);
+        var result = BaselineFilter.Apply(diagnostics, baseline, "/r", _ => true);
 
         Assert.Single(result);
     }
@@ -117,7 +117,7 @@ public class BaselineSuppressionTests
     {
         var diagnostics = new List<Diagnostic>
         {
-            CreateDiagnostic("V3002", "test.cs", 5, "int x = 1;")
+            CreateDiagnostic("V3002", "/r/test.cs", 5, "int x = 1;")
         };
         var fingerprint = BaselineFile.ComputeFingerprint(diagnostics[0]);
         var baseline = new List<BaselineEntry>
@@ -125,7 +125,7 @@ public class BaselineSuppressionTests
             new("V3001", "test.cs", 5, 1, fingerprint)
         };
 
-        var result = BaselineFilter.Apply(diagnostics, baseline);
+        var result = BaselineFilter.Apply(diagnostics, baseline, "/r", _ => true);
 
         Assert.Single(result);
     }
@@ -135,7 +135,7 @@ public class BaselineSuppressionTests
     {
         var diagnostics = new List<Diagnostic>
         {
-            CreateDiagnostic("V3001", "other.cs", 5, "int x = 1;")
+            CreateDiagnostic("V3001", "/r/other.cs", 5, "int x = 1;")
         };
         var fingerprint = BaselineFile.ComputeFingerprint(diagnostics[0]);
         var baseline = new List<BaselineEntry>
@@ -143,7 +143,7 @@ public class BaselineSuppressionTests
             new("V3001", "test.cs", 5, 1, fingerprint)
         };
 
-        var result = BaselineFilter.Apply(diagnostics, baseline);
+        var result = BaselineFilter.Apply(diagnostics, baseline, "/r", _ => true);
 
         Assert.Single(result);
     }
@@ -151,8 +151,8 @@ public class BaselineSuppressionTests
     [Fact]
     public void WhitespaceNormalizationKeepsFingerprintStable()
     {
-        var diagnostic1 = CreateDiagnostic("V3001", "test.cs", 5, "int    x = 1;");
-        var diagnostic2 = CreateDiagnostic("V3001", "test.cs", 5, "int x = 1;");
+        var diagnostic1 = CreateDiagnostic("V3001", "/r/test.cs", 5, "int    x = 1;");
+        var diagnostic2 = CreateDiagnostic("V3001", "/r/test.cs", 5, "int x = 1;");
 
         var fp1 = BaselineFile.ComputeFingerprint(diagnostic1);
         var fp2 = BaselineFile.ComputeFingerprint(diagnostic2);
@@ -165,15 +165,13 @@ public class BaselineSuppressionTests
     {
         var diagnostics = new List<Diagnostic>
         {
-            CreateDiagnostic("V3001", "src/test.cs", 5, "int x = 1;")
+            CreateDiagnostic("V3001", "/r/src/test.cs", 5, "int x = 1;")
         };
         var fingerprint = BaselineFile.ComputeFingerprint(diagnostics[0]);
-        var baseline = new List<BaselineEntry>
-        {
-            new("V3001", "src\\test.cs", 5, 1, fingerprint)
-        };
+        var baseline = BaselineFile.Parse(
+            BaselineFile.HeaderV2 + "\nV3001\tsrc\\test.cs\t5\t1\t" + fingerprint + "\n").Entries;
 
-        var result = BaselineFilter.Apply(diagnostics, baseline);
+        var result = BaselineFilter.Apply(diagnostics, baseline, "/r", _ => true);
 
         Assert.Empty(result);
     }
@@ -213,7 +211,7 @@ public class BaselineSuppressionTests
             Assert.Equal(0, createResult);
 
             // Verify baseline has the diagnostic
-            var baselineEntries = BaselineFile.Read(baselinePath);
+            var baselineEntries = BaselineFile.Read(baselinePath).Entries;
             Assert.NotEmpty(baselineEntries);
 
             // Move the line by 3 lines (insert empty lines before it)
@@ -256,7 +254,7 @@ public class BaselineSuppressionTests
             new("V3001", "test.cs", 5, 1, "ABCD1234")
         };
 
-        var result = BaselineFilter.Apply(diagnostics, baseline);
+        var result = BaselineFilter.Apply(diagnostics, baseline, "/r", _ => true);
 
         Assert.Single(result);
     }

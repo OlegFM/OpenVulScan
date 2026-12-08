@@ -50,8 +50,8 @@ public class BaselineCommandTests
             Assert.True(File.Exists(baselinePath));
 
             var lines = await File.ReadAllLinesAsync(baselinePath);
-            Assert.Contains(lines, l => l.StartsWith("# OpenVulScan suppression baseline", StringComparison.Ordinal));
-            Assert.Contains(lines, l => l.StartsWith("# Generated:", StringComparison.Ordinal));
+            Assert.Contains(lines, l => l == "# OpenVulScan baseline v2");
+            Assert.DoesNotContain(lines, l => l.StartsWith("# Generated:", StringComparison.Ordinal));
 
             var entryLines = lines.Where(l => !string.IsNullOrWhiteSpace(l) && !l.StartsWith('#')).ToList();
             Assert.NotEmpty(entryLines);

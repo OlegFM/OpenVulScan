@@ -34,6 +34,17 @@ All notable changes to this project are documented in this file. The format is b
   the leak-dangerous `Open` state as top (⊤), so a partial dispose survives control-flow joins and
   can be reported.
 
+### Changed
+
+- **Baseline v2** — the baseline file now starts with `# OpenVulScan baseline v2`, stores paths
+  relative to the git top level with `/`, is sorted ordinally, uses LF line endings, UTF-8 without a
+  BOM and carries no timestamp, so it merges cleanly. Legacy files are still read; their paths are
+  rebased onto the repository root. A file with merge-conflict markers or a newer version is
+  rejected.
+- **Multiset baseline matching** — a finding is matched to a baseline entry by rule, path and
+  fingerprint at any line distance (the old +-5 line window is gone), each entry covering one
+  finding. Entries of a file that no longer exists also cover the same finding in a renamed file.
+
 ### Fixed
 
 - **Repo-relative include/exclude globs** — `--include` / `--exclude` patterns are matched against

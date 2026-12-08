@@ -45,7 +45,7 @@ internal sealed class BaselineCommandHandler
         try
         {
             var targetPath = string.IsNullOrEmpty(baselinePath) ? "openvulscan.suppress" : baselinePath;
-            var existing = BaselineFile.Read(targetPath);
+            var existing = BaselineFile.Read(targetPath).Entries;
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
             var baseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Directory.GetCurrentDirectory();
             var current = diagnostics.Select(d => ToBaselineEntry(d, baseDirectory)).ToList();
@@ -83,7 +83,7 @@ internal sealed class BaselineCommandHandler
         try
         {
             var targetPath = string.IsNullOrEmpty(baselinePath) ? "openvulscan.suppress" : baselinePath;
-            var existing = BaselineFile.Read(targetPath);
+            var existing = BaselineFile.Read(targetPath).Entries;
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
             var baseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Directory.GetCurrentDirectory();
             var current = diagnostics.Select(d => ToBaselineEntry(d, baseDirectory)).ToList();

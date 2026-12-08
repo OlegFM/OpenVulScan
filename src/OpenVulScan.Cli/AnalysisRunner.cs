@@ -114,14 +114,26 @@ internal static class AnalysisRunner
 
         var afterSuppressions = SuppressionFilter.Apply(allDiagnostics, allSuppressions, isUnsuppressible);
 
+        var solutionDirectory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        var globBase = RepoPaths.FindRoot(solutionDirectory) ?? solutionDirectory;
+
         if (!string.IsNullOrEmpty(request.BaselinePath))
         {
-            var baseline = BaselineFile.Read(request.BaselinePath);
-            afterSuppressions = BaselineFilter.Apply(afterSuppressions, baseline);
+            var document = BaselineFile.Read(request.BaselinePath);
+            var entries = document.Entries;
+            if (document.Version < 2)
+            {
+                var relative = RepoPaths.ToRepoRelative(globBase, solutionDirectory) ?? string.Empty;
+                entries = BaselineFile.RebaseV1(entries, relative);
+            }
+
+            afterSuppressions = BaselineFilter.Apply(
+                afterSuppressions,
+                entries,
+                globBase,
+                p => File.Exists(RepoPaths.ToFullPath(globBase, p)));
         }
 
-        var globBase = Path.GetDirectoryName(Path.GetFullPath(path))!;
-        globBase = RepoPaths.FindRoot(globBase) ?? globBase;
         var filtered = ApplyFilters(afterSuppressions, request.Include, request.Exclude, globBase);
 
         // The scheduler runs once per project, so a rule that fails to start is reported per project.

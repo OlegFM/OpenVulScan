@@ -24,11 +24,11 @@ internal sealed class AnalyzeCommand : Command
         });
 
         var outputOption = new Option<string?>("--output", () => null, "Output file path");
-        var includeOption = new Option<string[]>("--include", "Include glob patterns")
+        var includeOption = new Option<string[]>("--include", "Include glob patterns (repo-relative; ** spans directories, * stays in one segment)")
         {
             AllowMultipleArgumentsPerToken = true,
         };
-        var excludeOption = new Option<string[]>("--exclude", "Exclude glob patterns")
+        var excludeOption = new Option<string[]>("--exclude", "Exclude glob patterns (repo-relative; ** spans directories, * stays in one segment)")
         {
             AllowMultipleArgumentsPerToken = true,
         };

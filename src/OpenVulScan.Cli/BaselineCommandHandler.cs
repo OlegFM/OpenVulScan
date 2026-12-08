@@ -12,8 +12,8 @@ internal sealed class BaselineCommandHandler
         try
         {
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
-            var baseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Directory.GetCurrentDirectory();
-            var entries = diagnostics.Select(d => ToBaselineEntry(d, baseDirectory)).ToList();
+            var pathBase = PathBase(path);
+            var entries = diagnostics.Select(d => ToBaselineEntry(d, pathBase)).ToList();
             var targetPath = string.IsNullOrEmpty(outputPath) ? "openvulscan.suppress" : outputPath;
             BaselineFile.Write(targetPath, entries);
             await Console.Out.WriteLineAsync($"Baseline created with {entries.Count} entries: {Path.GetFullPath(targetPath)}").ConfigureAwait(false);
@@ -47,8 +47,8 @@ internal sealed class BaselineCommandHandler
             var targetPath = string.IsNullOrEmpty(baselinePath) ? "openvulscan.suppress" : baselinePath;
             var existing = BaselineFile.Read(targetPath).Entries;
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
-            var baseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Directory.GetCurrentDirectory();
-            var current = diagnostics.Select(d => ToBaselineEntry(d, baseDirectory)).ToList();
+            var pathBase = PathBase(path);
+            var current = diagnostics.Select(d => ToBaselineEntry(d, pathBase)).ToList();
 
             var merged = MergeEntries(existing, current);
             BaselineFile.Write(targetPath, merged);
@@ -85,8 +85,8 @@ internal sealed class BaselineCommandHandler
             var targetPath = string.IsNullOrEmpty(baselinePath) ? "openvulscan.suppress" : baselinePath;
             var existing = BaselineFile.Read(targetPath).Entries;
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
-            var baseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Directory.GetCurrentDirectory();
-            var current = diagnostics.Select(d => ToBaselineEntry(d, baseDirectory)).ToList();
+            var pathBase = PathBase(path);
+            var current = diagnostics.Select(d => ToBaselineEntry(d, pathBase)).ToList();
 
             var existingSet = new HashSet<string>(existing.Select(ToKey));
             var currentSet = new HashSet<string>(current.Select(ToKey));
@@ -133,21 +133,16 @@ internal sealed class BaselineCommandHandler
 #pragma warning restore CA1031
     }
 
-    private static BaselineEntry ToBaselineEntry(Diagnostic diagnostic, string baseDirectory)
+    private static string PathBase(string path)
     {
-        var lineSpan = diagnostic.Location.GetLineSpan();
-        var path = lineSpan.Path ?? string.Empty;
-        if (!string.IsNullOrEmpty(path) && Path.IsPathRooted(path))
-        {
-            path = Path.GetRelativePath(baseDirectory, path);
-            path = path.Replace("\\", "/", StringComparison.Ordinal);
-        }
+        var solutionDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Directory.GetCurrentDirectory();
+        return RepoPaths.FindRoot(solutionDirectory) ?? solutionDirectory;
+    }
 
-        var line = lineSpan.StartLinePosition.Line + 1;
-        var column = lineSpan.StartLinePosition.Character + 1;
-        var fingerprint = BaselineFile.ComputeFingerprint(diagnostic);
-
-        return new BaselineEntry(diagnostic.Id, path, line, column, fingerprint);
+    private static BaselineEntry ToBaselineEntry(Diagnostic diagnostic, string pathBase)
+    {
+        var finding = BaselineFinding.FromDiagnostic(diagnostic, pathBase);
+        return new BaselineEntry(finding.RuleCode, finding.FilePath, finding.Line, finding.Column, finding.Fingerprint);
     }
 
     private static string ToKey(BaselineEntry entry)

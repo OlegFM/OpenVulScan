@@ -7,12 +7,17 @@ public sealed class RuleScheduler
 {
     private readonly RuleRegistry _registry;
     private readonly Action<string>? _logWarning;
+    private readonly IReadOnlySet<string>? _enabledRuleCodes;
 
-    public RuleScheduler(RuleRegistry registry, Action<string>? logWarning = null)
+    public RuleScheduler(
+        RuleRegistry registry,
+        Action<string>? logWarning = null,
+        IReadOnlySet<string>? enabledRuleCodes = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         _registry = registry;
         _logWarning = logWarning;
+        _enabledRuleCodes = enabledRuleCodes;
     }
 
     public Task<IReadOnlyList<Diagnostic>> AnalyzeAsync(Compilation compilation, CancellationToken cancellationToken = default)
@@ -20,7 +25,9 @@ public sealed class RuleScheduler
         ArgumentNullException.ThrowIfNull(compilation);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var descriptors = _registry.GetAll();
+        var descriptors = _enabledRuleCodes is null
+            ? _registry.GetAll()
+            : _registry.GetAll().Where(d => _enabledRuleCodes.Contains(d.Code)).ToList();
         var astRules = new List<AstRule>();
         var symbolRules = new List<SymbolRule>();
         var dataFlowRules = new List<IDataFlowRule>();
@@ -73,6 +80,12 @@ public sealed class RuleScheduler
             {
                 if (group.Key is null)
                 {
+                    foreach (var skipped in group)
+                    {
+                        _logWarning?.Invoke(
+                            $"Failed to start rule '{RuleCodeOf(skipped.GetType())}': data-flow state type could not be resolved.");
+                    }
+
                     continue;
                 }
 
@@ -82,6 +95,9 @@ public sealed class RuleScheduler
 
         return Task.FromResult<IReadOnlyList<Diagnostic>>(allDiagnostics);
     }
+
+    private static string RuleCodeOf(Type ruleType) =>
+        ((RuleAttribute?)Attribute.GetCustomAttribute(ruleType, typeof(RuleAttribute)))?.Code ?? ruleType.Name;
 
     private static Type? GetDataFlowStateType(Type ruleType)
     {

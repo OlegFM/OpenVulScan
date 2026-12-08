@@ -13,4 +13,8 @@ internal sealed class AnalyzeOptions
     public required IReadOnlyList<string>? Exclude { get; init; }
 
     public required string? Suppress { get; init; }
+
+    public IReadOnlyList<string> Rules { get; init; } = [];
+
+    public IReadOnlyList<string> Tags { get; init; } = [];
 }

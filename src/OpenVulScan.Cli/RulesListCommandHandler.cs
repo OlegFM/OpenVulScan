@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Reflection;
 using System.Text.Json;
 
 namespace OpenVulScan;
@@ -16,7 +15,7 @@ internal sealed class RulesListCommandHandler
     {
         try
         {
-            var registry = CreateRuleRegistry();
+            var registry = RuleRegistryFactory.CreateFromBaseDirectory();
             IReadOnlyList<RuleDescriptor> rules = registry.GetAll().OrderBy(r => r.Code, StringComparer.Ordinal).ToList();
 
             if (enabledOnly)
@@ -45,30 +44,6 @@ internal sealed class RulesListCommandHandler
             return 2;
         }
 #pragma warning restore CA1031
-    }
-
-    private static RuleRegistry CreateRuleRegistry()
-    {
-        var registry = new RuleRegistry();
-        var baseDir = AppContext.BaseDirectory;
-        var ruleDlls = Directory.GetFiles(baseDir, "OpenVulScan.Rules.*.dll");
-
-        foreach (var dll in ruleDlls)
-        {
-#pragma warning disable CA1031
-            try
-            {
-                var assembly = Assembly.LoadFrom(dll);
-                registry.Scan(assembly);
-            }
-            catch
-            {
-                // Ignore unloadable assemblies
-            }
-#pragma warning restore CA1031
-        }
-
-        return registry;
     }
 
     private static async Task WriteJsonAsync(IReadOnlyList<RuleDescriptor> rules, Stream outputStream)

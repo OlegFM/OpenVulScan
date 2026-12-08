@@ -7,6 +7,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **Rule selection** — `analyze` accepts `--rules <codes>` and `--tags <tags>` (comma-separated)
+  to run only the listed rules and the rules carrying any listed tag (for example
+  `--tags null-safety`). Unknown codes or tags exit 2 before the project is loaded. Rules that
+  fail to start are now reported as `V054` ("rule failed to start") instead of being skipped
+  silently.
 - **Rule titles and tags** — every rule now exposes a human title (read from its diagnostic
   descriptor) and one family tag (`null-safety`, `disposal`, `dead-code`, `always-true-false`,
   `suspicious-expression`, `loops`, `ranges`, `control-flow`, `api-misuse`). `rules list` shows a

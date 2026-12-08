@@ -119,4 +119,24 @@ public class SuppressionFilterTests
 
         Assert.Single(result);
     }
+
+    [Fact]
+    public void UnsuppressibleLineIsNotSuppressed()
+    {
+        // CreateDiagnostic's line argument is 0-based: 4 is line 5, 5 is line 6 (1-based).
+        var diagnostics = new List<Diagnostic>
+        {
+            CreateDiagnostic("V3001", "test.cs", 4),
+            CreateDiagnostic("V3001", "test.cs", 5),
+        };
+        var suppressions = new List<SuppressionRange>
+        {
+            new("test.cs", 0, 19, new HashSet<string>())
+        };
+
+        var result = SuppressionFilter.Apply(diagnostics, suppressions, (_, line) => line == 6);
+
+        var survivor = Assert.Single(result);
+        Assert.Equal(6, survivor.Location.GetLineSpan().StartLinePosition.Line + 1);
+    }
 }

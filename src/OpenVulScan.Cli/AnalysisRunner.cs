@@ -131,7 +131,7 @@ internal static class AnalysisRunner
                 afterSuppressions,
                 entries,
                 globBase,
-                p => File.Exists(RepoPaths.ToFullPath(globBase, p)));
+                p => BaselinePathExists(globBase, p));
         }
 
         var filtered = ApplyFilters(afterSuppressions, request.Include, request.Exclude, globBase);
@@ -139,6 +139,14 @@ internal static class AnalysisRunner
         // The scheduler runs once per project, so a rule that fails to start is reported per project.
         var distinctFails = allFails.Distinct().ToList();
         return new AnalysisResult(filtered, distinctFails, registry, compilerErrors, analyzedFiles);
+    }
+
+    // A path that escapes the base is never probed (UNC paths would open an SMB connection) and counts
+    // as existing, so it can never become an orphan match.
+    internal static bool BaselinePathExists(string pathBase, string repoRelativePath)
+    {
+        var full = RepoPaths.ToFullPath(pathBase, repoRelativePath);
+        return RepoPaths.ToRepoRelative(pathBase, full) is null || File.Exists(full);
     }
 
     private static IReadOnlyList<Diagnostic> ApplyFilters(

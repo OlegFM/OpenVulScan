@@ -13,7 +13,7 @@ internal sealed class BaselineCommandHandler
         {
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
             var pathBase = PathBase(path);
-            var entries = diagnostics.Select(d => ToBaselineEntry(d, pathBase)).ToList();
+            var entries = ToEntries(diagnostics, pathBase);
             var targetPath = string.IsNullOrEmpty(outputPath) ? "openvulscan.suppress" : outputPath;
             BaselineFile.Write(targetPath, entries);
             await Console.Out.WriteLineAsync($"Baseline created with {entries.Count} entries: {Path.GetFullPath(targetPath)}").ConfigureAwait(false);
@@ -48,7 +48,7 @@ internal sealed class BaselineCommandHandler
             var existing = BaselineFile.Read(targetPath).Entries;
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
             var pathBase = PathBase(path);
-            var current = diagnostics.Select(d => ToBaselineEntry(d, pathBase)).ToList();
+            var current = ToEntries(diagnostics, pathBase);
 
             var merged = MergeEntries(existing, current);
             BaselineFile.Write(targetPath, merged);
@@ -86,7 +86,7 @@ internal sealed class BaselineCommandHandler
             var existing = BaselineFile.Read(targetPath).Entries;
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
             var pathBase = PathBase(path);
-            var current = diagnostics.Select(d => ToBaselineEntry(d, pathBase)).ToList();
+            var current = ToEntries(diagnostics, pathBase);
 
             var existingSet = new HashSet<string>(existing.Select(ToKey));
             var currentSet = new HashSet<string>(current.Select(ToKey));
@@ -144,6 +144,14 @@ internal sealed class BaselineCommandHandler
         var finding = BaselineFinding.FromDiagnostic(diagnostic, pathBase);
         return new BaselineEntry(finding.RuleCode, finding.FilePath, finding.Line, finding.Column, finding.Fingerprint);
     }
+
+    // Findings outside the path base keep a full path; the repo-relative reader rejects those rows,
+    // and they could never be matched anyway, so they are not written.
+    private static List<BaselineEntry> ToEntries(IEnumerable<Diagnostic> diagnostics, string pathBase) =>
+        diagnostics
+            .Select(d => ToBaselineEntry(d, pathBase))
+            .Where(e => BaselineFile.IsRepoRelative(e.FilePath))
+            .ToList();
 
     private static string ToKey(BaselineEntry entry)
     {

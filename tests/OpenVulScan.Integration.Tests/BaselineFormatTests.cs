@@ -78,6 +78,34 @@ public class BaselineFormatTests
     }
 
     [Fact]
+    public void ParseRejectsRootedAndParentPaths()
+    {
+        foreach (var path in new[] { "//host/share/a.cs", "\\\\host\\share\\a.cs", "C:/a.cs", "/abs/a.cs", "src/../../a.cs" })
+        {
+            var text = BaselineFile.HeaderV2 + "\nV3001\t" + path + "\t1\t1\tAAAAAAAA\n";
+            var ex = Assert.Throws<FormatException>(() => BaselineFile.Parse(text));
+            Assert.Contains("baseline row 2: path must be repo-relative", ex.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void BaselinePathExistsNeverProbesPathsOutsideTheBase()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        Directory.CreateDirectory(root);
+        try
+        {
+            Assert.True(AnalysisRunner.BaselinePathExists(root, "../outside.cs"));
+            Assert.True(AnalysisRunner.BaselinePathExists(root, "//host/share/a.cs"));
+            Assert.False(AnalysisRunner.BaselinePathExists(root, "missing.cs"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ParseNormalisesBackslashPaths()
     {
         var text = BaselineFile.HeaderV2 + "\nV3001\tsrc\\a.cs\t1\t1\tAAAAAAAA\n";

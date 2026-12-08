@@ -29,8 +29,10 @@ internal static class BaselineFile
         var headerSeen = false;
         var entries = new List<BaselineEntry>();
 
+        var rowNumber = 0;
         foreach (var rawLine in text.Split('\n'))
         {
+            rowNumber++;
             var line = rawLine.TrimEnd('\r');
             if (line.StartsWith("<<<<<<<", StringComparison.Ordinal)
                 || line.StartsWith("=======", StringComparison.Ordinal)
@@ -63,6 +65,11 @@ internal static class BaselineFile
             var entry = ParseRow(line);
             if (entry is not null)
             {
+                if (!IsRepoRelative(entry.FilePath))
+                {
+                    throw new FormatException($"baseline row {rowNumber}: path must be repo-relative");
+                }
+
                 entries.Add(entry);
             }
         }
@@ -148,6 +155,19 @@ internal static class BaselineFile
         var normalized = Regex.Replace(lineContent, "\\s+", " ").Trim();
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
         return Convert.ToHexString(hash)[..8];
+    }
+
+    /// <summary>True for a relative path without drive letter, root, UNC prefix or <c>..</c> segment.</summary>
+    public static bool IsRepoRelative(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        var normalised = path.Replace('\\', '/');
+        return normalised.Length > 0
+            && normalised[0] != '/'
+            && !(normalised.Length >= 2 && normalised[1] == ':')
+            && !Path.IsPathRooted(normalised)
+            && !normalised.Split('/').Contains("..");
     }
 
     private static BaselineEntry? ParseRow(string line)

@@ -77,7 +77,7 @@ dotnet test --filter "FullyQualifiedName~V3001Tests"
 dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.slnx
 dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.csproj --format sarif --output result.sarif
 dotnet run --project src/OpenVulScan.Cli -- rules list
-dotnet run --project src/OpenVulScan.Cli -- baseline create result.sarif
+dotnet run --project src/OpenVulScan.Cli -- baseline create OpenVulScan.slnx
 ```
 
 CI matrix: Windows / Linux / macOS on `.NET 10.x` (see `.github/workflows/build.yml`). Tests emit `.trx` artifacts.
@@ -95,7 +95,7 @@ ProjectLoader (MSBuildWorkspace + MSBuildLocator)
   → LoadedProject(s) with Roslyn Compilation
   → RuleScheduler.AnalyzeAsync(compilation)
       → AstRuleDispatcher / SymbolRuleDispatcher / DataFlow worklist
-  → SuppressionFilter (inline `// VOVS:disable …` + [SuppressMessage])
+  → SuppressionFilter (inline `// ovs:disable|disable-next-line|disable-block|enable-block [V1,V2]` + [SuppressMessage])
   → BaselineFilter (optional --suppress)
   → Include/Exclude glob filters
   → Diagnostic[] → SARIF / JSON / text emitter
@@ -122,7 +122,7 @@ Entry point: `src/OpenVulScan.Cli/Program.cs` → `AnalyzeCommand` → `AnalyzeC
 
 ### Rule discovery is dynamic, not by ProjectReference
 
-`AnalysisRunner.CreateRuleRegistry()` scans `OpenVulScan.Rules.*.dll` in `AppContext.BaseDirectory` and calls `RuleRegistry.Scan(assembly)`. The CLI does **not** reference the rule assemblies directly — `OpenVulScan.Cli.csproj` lists them via `ProjectReference … OutputItemType=Analyzer` or similar so the DLLs land next to the executable. When adding a new rules assembly, ensure its DLL ends up in the CLI output directory.
+`AnalysisRunner.CreateRuleRegistry()` scans `OpenVulScan.Rules.*.dll` in `AppContext.BaseDirectory` and calls `RuleRegistry.Scan(assembly)`. The CLI references the rule projects with plain `ProjectReference`s; their DLLs land next to the executable and are discovered at startup by scanning `OpenVulScan.Rules.*.dll`. When adding a new rules assembly, ensure its DLL ends up in the CLI output directory.
 
 ### Writing a new rule
 

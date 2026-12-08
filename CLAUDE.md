@@ -95,7 +95,7 @@ ProjectLoader (MSBuildWorkspace + MSBuildLocator)
   → LoadedProject(s) with Roslyn Compilation
   → RuleScheduler.AnalyzeAsync(compilation)
       → AstRuleDispatcher / SymbolRuleDispatcher / DataFlow worklist
-  → SuppressionFilter (inline `// ovs:disable|disable-next-line|disable-block|enable-block [V1,V2]` + [SuppressMessage])
+  → SuppressionFilter (inline `// ovs:disable|disable-next-line|disable-block|enable-block [V1,V2]` (bare directive = all rules) + [SuppressMessage])
   → BaselineFilter (optional --suppress)
   → Include/Exclude glob filters
   → Diagnostic[] → SARIF / JSON / text emitter
@@ -120,7 +120,7 @@ Entry point: `src/OpenVulScan.Cli/Program.cs` → `AnalyzeCommand` → `AnalyzeC
 - `OpenVulScan.Sarif` — SARIF 2.1.0 emitter, JSON emitter, plain-text emitter.
 - `OpenVulScan.Cache` / `OpenVulScan.Configuration` — placeholders for incremental cache and YAML/JSON config (Phase 3+).
 
-### Rule discovery is dynamic, not by ProjectReference
+### Rule discovery is dynamic (assembly scan)
 
 `AnalysisRunner.CreateRuleRegistry()` scans `OpenVulScan.Rules.*.dll` in `AppContext.BaseDirectory` and calls `RuleRegistry.Scan(assembly)`. The CLI references the rule projects with plain `ProjectReference`s; their DLLs land next to the executable and are discovered at startup by scanning `OpenVulScan.Rules.*.dll`. When adding a new rules assembly, ensure its DLL ends up in the CLI output directory.
 

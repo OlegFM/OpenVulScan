@@ -36,6 +36,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **Repo-relative include/exclude globs** — `--include` / `--exclude` patterns are matched against
+  the path relative to the repository root (the nearest ancestor with `.git`, else the solution
+  directory), so `src/**` and `**/*.g.cs` now work. `*` stays inside one path segment, `**` spans
+  segments, and a prefix must match whole segments. Findings outside that base match no glob.
+  Duplicate `V054` reports (one per project) collapse into one.
 - **Symbol rules own-assembly walk** — symbol rules no longer report referenced projects' symbols
   once per referencing project; `SymbolRuleDispatcher` now visits only the compilation's own
   assembly.

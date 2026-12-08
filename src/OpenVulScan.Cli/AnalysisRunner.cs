@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 
 namespace OpenVulScan;
@@ -82,7 +81,7 @@ internal static class AnalysisRunner
         var allDiagnostics = new List<Diagnostic>();
         var allSuppressions = new List<SuppressionRange>();
         var compilerErrors = new List<Diagnostic>();
-        var analyzedFiles = new HashSet<string>(StringComparer.Ordinal);
+        var analyzedFiles = new HashSet<string>(RepoPaths.PathComparer);
 
         foreach (var project in projects)
         {
@@ -109,6 +108,7 @@ internal static class AnalysisRunner
         if (lines is not null)
         {
             isUnsuppressible = (diagnosticPath, line) =>
+                !string.IsNullOrEmpty(diagnosticPath) &&
                 lines.TryGetValue(Path.GetFullPath(diagnosticPath), out var set) && set.Contains(line);
         }
 
@@ -120,14 +120,20 @@ internal static class AnalysisRunner
             afterSuppressions = BaselineFilter.Apply(afterSuppressions, baseline);
         }
 
-        var filtered = ApplyFilters(afterSuppressions, request.Include, request.Exclude);
-        return new AnalysisResult(filtered, allFails, registry, compilerErrors, analyzedFiles);
+        var globBase = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        globBase = RepoPaths.FindRoot(globBase) ?? globBase;
+        var filtered = ApplyFilters(afterSuppressions, request.Include, request.Exclude, globBase);
+
+        // The scheduler runs once per project, so a rule that fails to start is reported per project.
+        var distinctFails = allFails.Distinct().ToList();
+        return new AnalysisResult(filtered, distinctFails, registry, compilerErrors, analyzedFiles);
     }
 
     private static IReadOnlyList<Diagnostic> ApplyFilters(
         IReadOnlyList<Diagnostic> diagnostics,
         IReadOnlyList<string>? includePatterns,
-        IReadOnlyList<string>? excludePatterns)
+        IReadOnlyList<string>? excludePatterns,
+        string globBase)
     {
         if ((includePatterns == null || includePatterns.Count == 0) &&
             (excludePatterns == null || excludePatterns.Count == 0))
@@ -135,10 +141,14 @@ internal static class AnalysisRunner
             return diagnostics;
         }
 
-        return diagnostics.Where(d => ShouldInclude(d, includePatterns, excludePatterns)).ToList();
+        return diagnostics.Where(d => ShouldInclude(d, includePatterns, excludePatterns, globBase)).ToList();
     }
 
-    private static bool ShouldInclude(Diagnostic diagnostic, IReadOnlyList<string>? includePatterns, IReadOnlyList<string>? excludePatterns)
+    private static bool ShouldInclude(
+        Diagnostic diagnostic,
+        IReadOnlyList<string>? includePatterns,
+        IReadOnlyList<string>? excludePatterns,
+        string globBase)
     {
         if (!diagnostic.Location.IsInSource)
         {
@@ -151,11 +161,14 @@ internal static class AnalysisRunner
             return true;
         }
 
-        if (excludePatterns != null)
+        // A diagnostic outside the glob base matches no glob (null relative path).
+        var relative = RepoPaths.ToRepoRelative(globBase, path);
+
+        if (excludePatterns != null && relative is not null)
         {
             foreach (var pattern in excludePatterns)
             {
-                if (MatchesGlob(path, pattern))
+                if (PathGlob.IsMatch(relative, pattern))
                 {
                     return false;
                 }
@@ -164,9 +177,14 @@ internal static class AnalysisRunner
 
         if (includePatterns != null && includePatterns.Count > 0)
         {
+            if (relative is null)
+            {
+                return false;
+            }
+
             foreach (var pattern in includePatterns)
             {
-                if (MatchesGlob(path, pattern))
+                if (PathGlob.IsMatch(relative, pattern))
                 {
                     return true;
                 }
@@ -176,20 +194,5 @@ internal static class AnalysisRunner
         }
 
         return true;
-    }
-
-    private static bool MatchesGlob(string path, string pattern)
-    {
-        var normalizedPath = path.Replace("\\", "/", StringComparison.Ordinal);
-        var normalizedPattern = pattern.Replace("\\", "/", StringComparison.Ordinal);
-
-        var regexPattern = "^" + Regex.Escape(normalizedPattern)
-            .Replace(@"\*", ".*", StringComparison.Ordinal)
-            .Replace(@"\?", ".", StringComparison.Ordinal) + "$";
-
-        return Regex.IsMatch(
-            normalizedPath,
-            regexPattern,
-            RegexOptions.IgnoreCase | RegexOptions.Singleline);
     }
 }

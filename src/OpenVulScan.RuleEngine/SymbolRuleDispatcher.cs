@@ -20,7 +20,8 @@ public sealed class SymbolRuleDispatcher
     {
         cancellationToken.ThrowIfCancellationRequested();
         var diagnostics = new List<Diagnostic>();
-        WalkNamespace(_compilation.GlobalNamespace, diagnostics, cancellationToken);
+        // Own assembly only: compilation.GlobalNamespace merges referenced assemblies' symbols.
+        WalkNamespace(_compilation.Assembly.GlobalNamespace,diagnostics, cancellationToken);
         return diagnostics;
     }
 

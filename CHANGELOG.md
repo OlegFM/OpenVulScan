@@ -22,6 +22,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **Symbol rules own-assembly walk** — symbol rules no longer report referenced projects' symbols
+  once per referencing project; `SymbolRuleDispatcher` now visits only the compilation's own
+  assembly.
 - **Dispose family review fixes** — five false-positive classes closed: the idiomatic null-guarded
   dispose (`if (x != null) x.Dispose();`, early-return guards) is now clean for V3114/V3073 via the
   new `OwnershipNullGuardEdgeRefiner` (a dispose guarded by an unrelated condition still reports);

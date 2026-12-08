@@ -487,3 +487,6 @@ $RECYCLE.BIN/
 # beads transient state
 .beads.gate.lock
 .beads/.auto-import-issues.jsonl
+
+# CocoIndex Code (ccc)
+/.cocoindex_code/

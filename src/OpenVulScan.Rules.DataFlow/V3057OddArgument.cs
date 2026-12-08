@@ -16,7 +16,7 @@ namespace OpenVulScan;
 /// integer arguments and rank-1 array creation sizes. Broader API coverage and the MAY
 /// variant are follow-ups.
 /// </remarks>
-[Rule("V3057", RuleSeverity.Level2, "CWE-628", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3057", RuleSeverity.Level2, "CWE-628", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.Ranges)]
 public sealed class V3057OddArgument : DataFlowRule<ImmutableDictionary<SsaId, IntervalValue>>
 {
     private static readonly FrozenSet<string> s_checkedStringMethods =

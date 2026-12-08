@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Reflection;
+using Microsoft.CodeAnalysis;
 
 namespace OpenVulScan;
 
@@ -23,7 +25,14 @@ public sealed class RuleRegistry
                 attr.Cwe,
                 attr.Category,
                 attr.Capabilities,
-                type);
+                type)
+            {
+                Title = ReadTitle(type),
+                Tags = attr.Tags
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList(),
+            };
 
             if (!_rules.TryAdd(descriptor.Code, descriptor))
             {
@@ -32,6 +41,12 @@ public sealed class RuleRegistry
                     $"Duplicate found in type '{type.FullName}'.");
             }
         }
+    }
+
+    private static string ReadTitle(Type type)
+    {
+        var field = type.GetField("s_descriptor", BindingFlags.NonPublic | BindingFlags.Static);
+        return (field?.GetValue(null) as DiagnosticDescriptor)?.Title.ToString(CultureInfo.InvariantCulture) ?? "";
     }
 
     public void Scan(IEnumerable<Assembly> assemblies)

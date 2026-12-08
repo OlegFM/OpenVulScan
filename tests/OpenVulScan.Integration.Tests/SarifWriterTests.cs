@@ -114,6 +114,24 @@ public class SarifWriterTests
         // Snapshot comparison omitted — structural assertions above verify correctness
     }
 
+    [Fact]
+    public void SarifShortDescriptionUsesTitle()
+    {
+        var writer = new SarifWriter("OpenVulScan", "1.0.0");
+        var rules = new List<RuleDescriptor>
+        {
+            new("V3001", RuleSeverity.Level1, "CWE-571", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast, typeof(DummyRule1)) { Title = "T1" },
+        };
+
+        using var stream = new MemoryStream();
+        writer.Write(new List<Diagnostic>(), new List<AnalysisFail>(), rules, stream);
+
+        stream.Position = 0;
+        using var doc = JsonDocument.Parse(stream);
+        var rule = doc.RootElement.GetProperty("runs")[0].GetProperty("tool").GetProperty("driver").GetProperty("rules")[0];
+        Assert.Equal("T1", rule.GetProperty("shortDescription").GetProperty("text").GetString());
+    }
+
     private sealed class DummyRule1 { }
 
     private sealed class DummyRule2 { }

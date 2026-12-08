@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace OpenVulScan;
 
-[Rule("V3041", RuleSeverity.Level1, "CWE-682", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast)]
+[Rule("V3041", RuleSeverity.Level1, "CWE-682", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast, Tags = RuleTags.SuspiciousExpression)]
 public sealed class V3041IntToRealLoss : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

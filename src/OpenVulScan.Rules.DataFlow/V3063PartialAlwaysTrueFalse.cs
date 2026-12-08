@@ -6,7 +6,7 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace OpenVulScan;
 
-[Rule("V3063", RuleSeverity.Level1, "CWE-571", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3063", RuleSeverity.Level1, "CWE-571", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.AlwaysTrueFalse)]
 public sealed class V3063PartialAlwaysTrueFalse : DataFlowRule<ImmutableDictionary<SsaId, ConstantLatticeValue>>
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

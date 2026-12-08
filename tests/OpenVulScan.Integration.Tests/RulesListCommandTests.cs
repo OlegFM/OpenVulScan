@@ -73,4 +73,34 @@ public class RulesListCommandTests
             Assert.True(element.TryGetProperty("capabilities", out _));
         }
     }
+
+    [Fact]
+    public async Task RulesListJsonContainsTitleAndTags()
+    {
+        using var stream = new MemoryStream();
+
+        var result = await RulesListCommandHandler.ExecuteAsync("json", enabledOnly: false, stream);
+
+        Assert.Equal(0, result);
+        stream.Position = 0;
+        var doc = await JsonSerializer.DeserializeAsync<JsonElement>(stream);
+        var codes = new System.Collections.Generic.List<string>();
+        foreach (var element in doc.EnumerateArray())
+        {
+            Assert.True(element.TryGetProperty("code", out var code));
+            Assert.True(element.TryGetProperty("title", out var title));
+            Assert.False(string.IsNullOrEmpty(title.GetString()));
+            Assert.True(element.TryGetProperty("tags", out var tags));
+            Assert.Equal(JsonValueKind.Array, tags.ValueKind);
+            Assert.True(element.TryGetProperty("level", out _));
+            Assert.True(element.TryGetProperty("cwe", out _));
+            Assert.True(element.TryGetProperty("category", out _));
+            codes.Add(code.GetString()!);
+        }
+
+        Assert.NotEmpty(codes);
+        var sorted = new System.Collections.Generic.List<string>(codes);
+        sorted.Sort(StringComparer.Ordinal);
+        Assert.Equal(sorted, codes);
+    }
 }

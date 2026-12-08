@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace OpenVulScan;
 
-[Rule("V3016", RuleSeverity.Level1, "CWE-691", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast)]
+[Rule("V3016", RuleSeverity.Level1, "CWE-691", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast, Tags = RuleTags.Loops)]
 public sealed class V3016NestedLoopVariable : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

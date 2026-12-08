@@ -27,7 +27,7 @@ namespace OpenVulScan;
 /// the value actually divided by.
 /// </para>
 /// </remarks>
-[Rule("V3151", RuleSeverity.Level2, "CWE-369", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3151", RuleSeverity.Level2, "CWE-369", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.Ranges)]
 public sealed class V3151DivisionBeforeZeroCheck : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

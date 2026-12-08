@@ -14,7 +14,7 @@ namespace OpenVulScan;
 /// carries its LENGTH interval. The MAY variant ("possibly out of bound", the PVS wording)
 /// is a follow-up once corpus false-positive rates are measurable.
 /// </remarks>
-[Rule("V3106", RuleSeverity.Level1, "CWE-125", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3106", RuleSeverity.Level1, "CWE-125", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.Ranges)]
 public sealed class V3106IndexOutOfBounds : DataFlowRule<ImmutableDictionary<SsaId, IntervalValue>>
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

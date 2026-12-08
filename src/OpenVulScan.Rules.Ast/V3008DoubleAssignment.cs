@@ -23,7 +23,7 @@ namespace OpenVulScan;
 /// without special-casing them.
 /// </para>
 /// </remarks>
-[Rule("V3008", RuleSeverity.Level2, "CWE-563", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3008", RuleSeverity.Level2, "CWE-563", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.DeadCode)]
 public sealed class V3008DoubleAssignment : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

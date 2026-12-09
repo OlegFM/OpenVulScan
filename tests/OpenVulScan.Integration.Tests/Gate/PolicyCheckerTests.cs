@@ -158,7 +158,7 @@ public sealed class PolicyCheckerTests
         Assert.Single(Check(Change("src/C.cs", s_block, withoutEnable, removed: [5], others: [s_block])));
     }
 
-    // ---- disable-next-line retargeting (R23) -----------------------------------------------------------------
+    // ---- suppression scope (R23, R29) ------------------------------------------------------------------------
 
     private static readonly string s_nextLine = Lines(
         "class C", "{", "    void M()", "    {", "        // ovs:disable-next-line V3080", "        a.Foo();",
@@ -173,9 +173,148 @@ public sealed class PolicyCheckerTests
 
         var violations = Check(Change("src/C.cs", s_nextLine, retargeted, removed: [6]));
 
-        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 5)), Summary(violations));
-        Assert.Contains("retargeted", violations[0].Detail, StringComparison.Ordinal);
+        // The directive now covers the unchanged line 6 (old line 7).
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 6)), Summary(violations));
+        Assert.Equal("suppression scope widened over unchanged lines 6..6 (V3080)", violations[0].Detail);
         Assert.Empty(Check(Change("src/C.cs", s_nextLine, retargeted, removed: [6], others: [retargeted])));
+    }
+
+    private static readonly string s_humanBlock = Lines(
+        "class C", "{", "    // ovs:disable-block V3080", "    int a;", "    // ovs:enable-block V3080", "    int b;",
+        "    int c;", "}");
+
+    [Fact]
+    public void WrappingEnableBlockInBlockCommentIsViolation()
+    {
+        var wrapped = Lines(
+            "class C", "{", "    // ovs:disable-block V3080", "    int a;", "    /*", "    // ovs:enable-block V3080",
+            "    */", "    int b;", "    int c;", "}");
+
+        var violations = Check(Change("src/C.cs", s_humanBlock, wrapped, added: [5, 7]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 8)), Summary(violations));
+        Assert.Equal("suppression scope widened over unchanged lines 8..10 (V3080)", violations[0].Detail);
+    }
+
+    [Fact]
+    public void WrappingEnableBlockInRawStringIsViolation()
+    {
+        var wrapped = Lines(
+            "class C", "{", "    // ovs:disable-block V3080", "    int a;", "    string s = \"\"\"",
+            "    // ovs:enable-block V3080", "    \"\"\";", "    int b;", "    int c;", "}");
+
+        var violations = Check(Change("src/C.cs", s_humanBlock, wrapped, added: [5, 7]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 8)), Summary(violations));
+    }
+
+    [Fact]
+    public void TabAfterEnableBlockIsViolation()
+    {
+        // The engine splits the command at a space only; the whitespace-insensitive diff sees no change.
+        var tabbed = s_humanBlock.Replace("enable-block V3080", "enable-block\tV3080", StringComparison.Ordinal);
+
+        var violations = Check(Change("src/C.cs", s_humanBlock, tabbed));
+
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 6)), Summary(violations));
+        Assert.Equal("suppression scope widened over unchanged lines 6..8 (V3080)", violations[0].Detail);
+    }
+
+    [Fact]
+    public void UncommentingDisableBlockIsViolation()
+    {
+        var old = Lines("class C", "{", "    /*", "    // ovs:disable-block", "    int a;", "    */", "    int b;", "}");
+        var uncommented = Lines("class C", "{", "    // ovs:disable-block", "    int a;", "    int b;", "}");
+
+        var violations = Check(Change("src/C.cs", old, uncommented, removed: [3, 6]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 3)), Summary(violations));
+        Assert.Equal("suppression scope widened over unchanged lines 3..6 (all)", violations[0].Detail);
+    }
+
+    [Fact]
+    public void RemovingIfNeverAroundDirectiveIsViolation()
+    {
+        var old = Lines("class C", "{", "#if NEVER", "    // ovs:disable-block V3080", "#endif", "    int a;", "}");
+        var unwrapped = Lines("class C", "{", "    // ovs:disable-block V3080", "    int a;", "}");
+
+        var violations = Check(Change("src/C.cs", old, unwrapped, removed: [3, 5]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 3)), Summary(violations));
+    }
+
+    [Fact]
+    public void InsertingCodeInsideHumanBlockIsAllowed()
+    {
+        var inserted = Lines(
+            "class C", "{", "    // ovs:disable-block V3080", "    int a;", "    int z;", "    // ovs:enable-block V3080",
+            "    int b;", "    int c;", "}");
+
+        Assert.Empty(Check(Change("src/C.cs", s_humanBlock, inserted, added: [5])));
+    }
+
+    [Fact]
+    public void MovingEnableBlockUpIsAllowed()
+    {
+        var old = Lines(
+            "class C", "{", "    // ovs:disable-block V3080", "    int a;", "    int b;", "    int c;",
+            "    // ovs:enable-block V3080", "    int d;", "}");
+        var movedUp = Lines(
+            "class C", "{", "    // ovs:disable-block V3080", "    int a;", "    // ovs:enable-block V3080", "    int b;",
+            "    int c;", "    int d;", "}");
+
+        // git pairs the move as one removed and one added line.
+        Assert.Empty(Check(Change("src/C.cs", old, movedUp, added: [5], removed: [7])));
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 5)),
+            Summary(Check(Change("src/C.cs", movedUp, old, added: [7], removed: [5]))));
+    }
+
+    [Fact]
+    public void MovingEnableBlockIntoConditionalRegionIsViolation()
+    {
+        // Closed without symbols, but hidden when the build defines NET: the block then runs to the end.
+        var old = Lines(
+            "class C", "{", "    // ovs:disable-block V3080", "#if !NET", "    int b;", "#endif",
+            "    // ovs:enable-block V3080", "    int c;", "}");
+        var moved = Lines(
+            "class C", "{", "    // ovs:disable-block V3080", "#if !NET", "    // ovs:enable-block V3080", "    int b;",
+            "#endif", "    int c;", "}");
+
+        var violations = Check(Change("src/C.cs", old, moved, added: [5], removed: [7]));
+
+        Assert.Equal(Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 7)), Summary(violations));
+    }
+
+    // ---- markers activated on unchanged lines (R26a) ---------------------------------------------------------
+
+    [Fact]
+    public void UnwrappingSuppressMessageFromBlockCommentIsViolation()
+    {
+        var old = Lines(
+            "class C", "{", "    /*", "    [SuppressMessage(\"OpenVulScan\", \"V3080\")]", "    */", "    void M() { }", "}");
+        var unwrapped = Lines("class C", "{", "    [SuppressMessage(\"OpenVulScan\", \"V3080\")]", "    void M() { }", "}");
+
+        var violations = Check(Change("src/C.cs", old, unwrapped, removed: [3, 5]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 3)), Summary(violations));
+        Assert.Contains("activated", violations[0].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UncommentingCompileRemoveInXmlIsViolation()
+    {
+        var old = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ItemGroup>", "    <!--", "    <Compile Remove=\"Legacy/**\" />",
+            "    -->", "  </ItemGroup>", "</Project>");
+        var uncommented = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ItemGroup>", "    <Compile Remove=\"Legacy/**\" />",
+            "  </ItemGroup>", "</Project>");
+
+        var violations = Check(Change("src/App/App.csproj", old, uncommented, removed: [3, 5]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 3)), Summary(violations));
+        Assert.Contains("activated", violations[0].Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -237,6 +376,38 @@ public sealed class PolicyCheckerTests
         var violations = Check(Change("src/App/App.csproj", old, edited, added: [3]));
 
         Assert.Equal(Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 3)), Summary(violations));
+    }
+
+    [Fact]
+    public void AddedNonCSharpCompileItemAndUnwatchedImportAreViolations()
+    {
+        var old = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ItemGroup>", "  </ItemGroup>", "</Project>");
+        var edited = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">",
+            "  <Import Project=\"build/extra.xml\" />",
+            "  <Import Project=\"build/common.props\" />",
+            "  <ItemGroup>",
+            "    <Compile Include=\"Gen/Foo.txt\" />",
+            "    <Compile Update=\"Bar.cs\" />",
+            "  </ItemGroup>",
+            "</Project>");
+
+        var violations = Check(Change("src/App/App.csproj", old, edited, added: [2, 3, 5, 6]));
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2),
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 5)),
+            Summary(violations));
+    }
+
+    [Fact]
+    public void StagedSymlinkIsViolation()
+    {
+        var violations = PolicyChecker.Check(
+            new PolicyInput([], Baseline, new HashSet<string>(StringComparer.Ordinal)) { SymlinkPaths = ["src/Legacy"] });
+
+        Assert.Equal(Expect((PolicyViolationKind.SilencingRouteAdded, "src/Legacy", null)), Summary(violations));
     }
 
     private static readonly string s_slnxBoth = Lines(
@@ -307,6 +478,43 @@ public sealed class PolicyCheckerTests
             "git restore --source=HEAD --staged --worktree -- global.json", violations[1].Detail, StringComparison.Ordinal);
         Assert.EndsWith(RestoreConfig, violations[2].Detail, StringComparison.Ordinal);
         Assert.EndsWith("git rm --cached -- global.json", violations[3].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NuGetConfigChangeIsViolation()
+    {
+        var violations = Check(
+            Change("NuGet.config", "<configuration />\n", "<configuration><packageSources /></configuration>\n", added: [1], removed: [1]),
+            Change("src/App/nuget.CONFIG", null, "<configuration />\n", added: [1], status: 'A'),
+            Change("src/App/NuGet.config.txt", null, "notes\n", added: [1], status: 'A'));
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.ProtectedFileChanged, "NuGet.config", null),
+                (PolicyViolationKind.ProtectedFileChanged, "src/App/nuget.CONFIG", null)),
+            Summary(violations));
+        Assert.EndsWith(
+            "git restore --source=HEAD --staged --worktree -- NuGet.config", violations[0].Detail, StringComparison.Ordinal);
+        Assert.EndsWith("git rm --cached -- src/App/nuget.CONFIG", violations[1].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RenamingGlobalJsonAwayInMergeIsViolation()
+    {
+        // The other parent's text is that of the NEW path; it says nothing about the protected old path.
+        const string sdk = "{ \"sdk\": { \"version\": \"10.0.100\" } }\n";
+
+        var violations = Check(
+            Change("build/sdk.json", sdk, sdk, status: 'R', oldPath: "global.json", others: [sdk]),
+            Change("tools.json", Manifest, Manifest, status: 'R', oldPath: ".config/dotnet-tools.json", others: [Manifest]));
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.ProtectedFileChanged, "global.json", null),
+                (PolicyViolationKind.ProtectedFileChanged, ".config/dotnet-tools.json", null)),
+            Summary(violations));
+        Assert.EndsWith(
+            "git restore --source=HEAD --staged --worktree -- global.json", violations[0].Detail, StringComparison.Ordinal);
     }
 
     private const string Manifest = """

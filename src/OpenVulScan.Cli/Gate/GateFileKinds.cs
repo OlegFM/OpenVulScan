@@ -30,6 +30,9 @@ internal static class GateFileKinds
         "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "global.json", "NuGet.config",
     ];
 
+    /// <summary>Package sources and restore settings; protected in every directory (ruling R28).</summary>
+    public const string NuGetConfigName = "NuGet.config";
+
     /// <summary>Repo-root files only a human may change: the gate config, the SDK pin and the tool manifest.</summary>
     public static IReadOnlyList<string> ProtectedFiles { get; } = [ConfigPath, GlobalJsonPath, ToolManifestPath];
 
@@ -50,7 +53,10 @@ internal static class GateFileKinds
         return s_evaluationFiles.Contains(fileName, StringComparer.OrdinalIgnoreCase);
     }
 
-    public static bool IsProtected(string path) => ProtectedFiles.Any(p => SamePath(p, path));
+    /// <summary><see cref="ProtectedFiles"/> and every <c>NuGet.config</c>.</summary>
+    public static bool IsProtected(string path) =>
+        ProtectedFiles.Any(p => SamePath(p, path))
+        || string.Equals(FileName(path), NuGetConfigName, StringComparison.OrdinalIgnoreCase);
 
     public static bool IsBaseline(string path, string baselinePath) => SamePath(path, baselinePath);
 

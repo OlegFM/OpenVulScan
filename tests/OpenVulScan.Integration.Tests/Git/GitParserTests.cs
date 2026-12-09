@@ -307,4 +307,35 @@ public sealed class GitParserTests
             Assert.Throws<GitException>(() => UnifiedDiffParser.Parse(input));
         }
     }
+
+    [Fact]
+    public void SymlinkParserReadsModesStrictly()
+    {
+        const string blob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+        static byte[] Z(params string[] entries) => Encoding.UTF8.GetBytes(string.Concat(entries.Select(e => e + "\0")));
+
+        // ls-files -s -z: mode SP oid SP stage TAB path; ls-tree -r -z: mode SP type SP oid TAB path.
+        var index = Z($"100644 {blob} 0\tsrc/A.cs", $"120000 {blob} 0\tsrc/Legacy", $"120000 {blob} 2\tlink\twith tab");
+        var tree = Z($"100644 blob {blob}\tsrc/A.cs", $"120000 blob {blob}\tsrc/Legacy", $"160000 commit {blob}\tlib/sub");
+
+        Assert.Equal(["link\twith tab", "src/Legacy"], NameStatusParser.ParseSymlinkPaths(index, indexFormat: true).Order(StringComparer.Ordinal));
+        Assert.Equal(["src/Legacy"], NameStatusParser.ParseSymlinkPaths(tree, indexFormat: false));
+        Assert.Empty(NameStatusParser.ParseSymlinkPaths([], indexFormat: true));
+
+        string[] badIndex =
+        [
+            $"120000 {blob} 0 src/Legacy", $"12000 {blob} 0\tsrc/Legacy", $"120008 {blob} 0\tsrc/Legacy",
+            $"120000 {blob} 4\tsrc/Legacy", $"120000 {blob.ToUpperInvariant()} 0\tsrc/Legacy", $"120000 {blob} 0\t",
+            $"120000 blob {blob}\tsrc/Legacy", $"120000  {blob} 0\tsrc/Legacy",
+        ];
+        foreach (var entry in badIndex)
+        {
+            Assert.Throws<GitException>(() => NameStatusParser.ParseSymlinkPaths(Z(entry), indexFormat: true));
+        }
+
+        Assert.Throws<GitException>(() => NameStatusParser.ParseSymlinkPaths(Z($"120000 {blob} 0\tsrc/Legacy"), indexFormat: false));
+        Assert.Throws<GitException>(() => NameStatusParser.ParseSymlinkPaths(Z($"120000 link {blob}\tsrc/Legacy"), indexFormat: false));
+        Assert.Throws<GitException>(
+            () => NameStatusParser.ParseSymlinkPaths(Encoding.UTF8.GetBytes($"120000 blob {blob}\tsrc/Legacy"), indexFormat: false));
+    }
 }

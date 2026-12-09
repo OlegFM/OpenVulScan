@@ -83,6 +83,39 @@ internal static class NameStatusParser
         return entries;
     }
 
+    /// <summary>
+    /// Paths whose mode is 120000 (a symbolic link) in <c>ls-files -s -z</c> output (<paramref name="indexFormat"/>:
+    /// <c>mode SP oid SP stage TAB path</c>) or <c>ls-tree -r -z</c> output (<c>mode SP type SP oid TAB path</c>).
+    /// Any entry of another shape throws <see cref="GitException"/>.
+    /// </summary>
+    public static IReadOnlySet<string> ParseSymlinkPaths(byte[] zOutput, bool indexFormat)
+    {
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in SplitZ(zOutput))
+        {
+            var tab = entry.IndexOf('\t', StringComparison.Ordinal);
+            var fields = tab > 0 ? entry[..tab].Split(' ') : [];
+            var valid = tab < entry.Length - 1
+                && fields.Length == 3
+                && fields[0].Length == 6
+                && fields[0].All(c => c is >= '0' and <= '7')
+                && (indexFormat
+                    ? IsObjectId(fields[1]) && fields[2] is "0" or "1" or "2" or "3"
+                    : fields[1] is "blob" or "tree" or "commit" && IsObjectId(fields[2]));
+            if (!valid)
+            {
+                throw new GitException(indexFormat ? "Unexpected git ls-files -s entry." : "Unexpected git ls-tree entry.");
+            }
+
+            if (fields[0] == "120000")
+            {
+                paths.Add(entry[(tab + 1)..]);
+            }
+        }
+
+        return paths;
+    }
+
     internal static string DecodeStrict(ReadOnlySpan<byte> bytes)
     {
         try
@@ -94,6 +127,9 @@ internal static class NameStatusParser
             throw new GitException("git printed a path that is not valid UTF-8.", ex);
         }
     }
+
+    private static bool IsObjectId(string value) =>
+        value.Length is 40 or 64 && value.All(char.IsAsciiHexDigitLower);
 
     private static char ParseStatus(string status)
     {

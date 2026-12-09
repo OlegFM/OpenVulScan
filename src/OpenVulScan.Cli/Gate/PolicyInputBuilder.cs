@@ -17,10 +17,14 @@ internal static class PolicyInputBuilder
         ArgumentNullException.ThrowIfNull(baselinePath);
         ArgumentNullException.ThrowIfNull(exclude);
 
-        var changes = Select(await repo.GetStagedChangesAsync(ct).ConfigureAwait(false), baselinePath, exclude);
+        var allChanges = await repo.GetStagedChangesAsync(ct).ConfigureAwait(false);
+        var symlinks = allChanges.Count == 0
+            ? []
+            : SymlinkPaths(allChanges, await repo.GetIndexSymlinkPathsAsync(ct).ConfigureAwait(false));
+        var changes = Select(allChanges, baselinePath, exclude);
         if (changes.Count == 0)
         {
-            return new PolicyInput([], baselinePath, new HashSet<string>(StringComparer.Ordinal));
+            return new PolicyInput([], baselinePath, new HashSet<string>(StringComparer.Ordinal)) { SymlinkPaths = symlinks };
         }
 
         var lineChanges = ByPath(await repo.GetStagedLineChangesAsync(ct).ConfigureAwait(false));
@@ -43,7 +47,7 @@ internal static class PolicyInputBuilder
         }
 
         var indexPaths = await repo.GetIndexPathsAsync(ct).ConfigureAwait(false);
-        return new PolicyInput(files, baselinePath, indexPaths.ToHashSet(StringComparer.Ordinal));
+        return new PolicyInput(files, baselinePath, indexPaths.ToHashSet(StringComparer.Ordinal)) { SymlinkPaths = symlinks };
     }
 
     /// <summary><paramref name="to"/> against <paramref name="from"/>; no other parents.</summary>
@@ -59,10 +63,14 @@ internal static class PolicyInputBuilder
         ArgumentNullException.ThrowIfNull(baselinePath);
         ArgumentNullException.ThrowIfNull(exclude);
 
-        var changes = Select(await repo.GetRangeChangesAsync(from, to, ct).ConfigureAwait(false), baselinePath, exclude);
+        var allChanges = await repo.GetRangeChangesAsync(from, to, ct).ConfigureAwait(false);
+        var symlinks = allChanges.Count == 0
+            ? []
+            : SymlinkPaths(allChanges, await repo.GetTreeSymlinkPathsAsync(to, ct).ConfigureAwait(false));
+        var changes = Select(allChanges, baselinePath, exclude);
         if (changes.Count == 0)
         {
-            return new PolicyInput([], baselinePath, new HashSet<string>(StringComparer.Ordinal));
+            return new PolicyInput([], baselinePath, new HashSet<string>(StringComparer.Ordinal)) { SymlinkPaths = symlinks };
         }
 
         var lineChanges = ByPath(await repo.GetRangeLineChangesAsync(from, to, ct).ConfigureAwait(false));
@@ -78,8 +86,15 @@ internal static class PolicyInputBuilder
         }
 
         var treePaths = await repo.GetTreePathsAsync(to, ct).ConfigureAwait(false);
-        return new PolicyInput(files, baselinePath, treePaths.ToHashSet(StringComparer.Ordinal));
+        return new PolicyInput(files, baselinePath, treePaths.ToHashSet(StringComparer.Ordinal)) { SymlinkPaths = symlinks };
     }
+
+    /// <summary>
+    /// Ruling R32(b): every change that leaves a symbolic link at its path, whatever the file kind or exclude globs
+    /// (a link named <c>src/Legacy</c> can bring a whole directory into the default Compile glob).
+    /// </summary>
+    private static List<string> SymlinkPaths(IReadOnlyList<GitChange> changes, IReadOnlySet<string> symlinks) =>
+        changes.Where(c => c.Status != 'D' && symlinks.Contains(c.Path)).Select(c => c.Path).ToList();
 
     private static List<GitChange> Select(IReadOnlyList<GitChange> changes, string baselinePath, IReadOnlyList<string> exclude) =>
         changes

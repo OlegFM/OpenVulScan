@@ -13,18 +13,18 @@ namespace OpenVulScan;
 internal sealed class GitRepository
 {
     // Independent of the user's diff.* config (diff.algorithm, diff.indentHeuristic, diff.interHunkContext,
-    // diff.submodule, ...; so a hook and CI see the same lines) and of -diff attributes; whitespace-only changes are
-    // not line changes (amendment A9).
+    // diff.submodule, ...; so a hook and CI see the same lines) and of -diff attributes; whitespace-only changes,
+    // including indentation that appears or disappears, are not line changes (amendment A9, ruling R35).
     private static readonly string[] s_unifiedDiffFlags =
     [
         "-U0", "-M", "--diff-algorithm=myers", "--indent-heuristic", "--inter-hunk-context=0", "--submodule=short",
-        "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--no-relative", "--ignore-space-change",
+        "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--no-relative", "--ignore-all-space",
         "--src-prefix=a/", "--dst-prefix=b/",
     ];
 
     private static readonly UTF8Encoding s_utf8 = new(encoderShouldEmitUTF8Identifier: false);
 
-    private static readonly byte[] s_utf8Bom = [0xEF, 0xBB, 0xBF];
+    private static readonly UTF32Encoding s_utf32BigEndian = new(bigEndian: true, byteOrderMark: false);
 
     private readonly IReadOnlyDictionary<string, string?>? _environment;
 
@@ -90,7 +90,20 @@ internal sealed class GitRepository
             .ConfigureAwait(false));
     }
 
-    /// <summary>Staged text of <paramref name="path"/> (UTF-8, BOM stripped), or null when it is not in the index.</summary>
+    /// <summary>Index paths whose mode is 120000, a symbolic link (<c>ls-files -s -z</c>; stages 1-3 included).</summary>
+    public async Task<IReadOnlySet<string>> GetIndexSymlinkPathsAsync(CancellationToken ct) =>
+        NameStatusParser.ParseSymlinkPaths(
+            await RunCheckedAsync(["ls-files", "-s", "-z"], ct).ConfigureAwait(false), indexFormat: true);
+
+    /// <summary>Paths of <paramref name="rev"/>'s tree whose mode is 120000 (<c>ls-tree -r -z</c>).</summary>
+    public async Task<IReadOnlySet<string>> GetTreeSymlinkPathsAsync(string rev, CancellationToken ct)
+    {
+        RequireRev(rev);
+        return NameStatusParser.ParseSymlinkPaths(
+            await RunCheckedAsync(["ls-tree", "-r", "-z", rev], ct).ConfigureAwait(false), indexFormat: false);
+    }
+
+    /// <summary>Staged text of <paramref name="path"/> (see <see cref="DecodeText"/>), or null when it is not in the index.</summary>
     public Task<string?> ReadIndexFileAsync(string path, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
@@ -268,12 +281,27 @@ internal sealed class GitRepository
     private static bool IsObjectId(string value) =>
         value.Length is 40 or 64 && value.All(char.IsAsciiHexDigitLower);
 
-    /// <summary>Decodes blob bytes as UTF-8 and drops a leading BOM.</summary>
+    /// <summary>
+    /// Decodes blob bytes by their byte order mark (UTF-8, UTF-16 LE/BE, UTF-32 LE/BE, as Roslyn and MSBuild detect
+    /// them; ruling R31) and drops it; without one, as lenient UTF-8.
+    /// </summary>
     private static string DecodeText(byte[] blob)
     {
         ReadOnlySpan<byte> text = blob;
-        return s_utf8.GetString(text.StartsWith(s_utf8Bom) ? text[s_utf8Bom.Length..] : text);
+        var (encoding, bomLength) = DetectEncoding(text);
+        return encoding.GetString(text[bomLength..]);
     }
+
+    // UTF-32 LE before UTF-16 LE: FF FE 00 00 starts both.
+    private static (Encoding Encoding, int BomLength) DetectEncoding(ReadOnlySpan<byte> text) => text switch
+    {
+        [0xFF, 0xFE, 0x00, 0x00, ..] => (Encoding.UTF32, 4),
+        [0x00, 0x00, 0xFE, 0xFF, ..] => (s_utf32BigEndian, 4),
+        [0xEF, 0xBB, 0xBF, ..] => (s_utf8, 3),
+        [0xFF, 0xFE, ..] => (Encoding.Unicode, 2),
+        [0xFE, 0xFF, ..] => (Encoding.BigEndianUnicode, 2),
+        _ => (s_utf8, 0),
+    };
 
     private static void RequireRev(string rev)
     {

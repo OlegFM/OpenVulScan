@@ -84,11 +84,31 @@ the human will see it, and stops.
 version of the `ovs` dotnet tool in `.config/dotnet-tools.json`. The gate refuses (exit 2) when
 the running version differs from the pin, and never runs an analyzer built from the code being
 committed, so an agent cannot pass by weakening a rule. Changing the pin is a protected-file
-change and a human step, done together with `baseline update` in one commit.
+change and a human step. In the same commit the human runs
+`ovs baseline update --rules <gate.rules>` (plain `update` exits 2: it requires `--rules` or
+`--tags`) and then `ovs baseline prune` for entries that disappeared with the new analyzer version.
 
 **8. Amendments.** Details decided while planning and building (restore detection, merges and
 cherry-picks, whitespace handling, encodings, submodules, output) are recorded as A1-A18 in the
 spec's `Amendments (2026-12-09 plan)` section. They override the spec text where they differ.
+
+**9. Claude Code guard (`ovs guard claude-code`).** A `PreToolUse` hook for the `Bash`,
+`PowerShell`, `Edit`, `Write`, `MultiEdit` and `NotebookEdit` tools. It is a speed bump for an
+honest-but-mistaken agent, not the authority: the commit gate (exit 3 on protected files), the
+`pre-commit` hook and the CI range gate decide. It denies commands and edits that would switch
+the gate off or hide findings (`--no-verify`, hook and config edits, git plumbing that writes
+commits or refs without hooks, new suppressions, the whole `.config/dotnet-tools.json`).
+- *Fail-closed.* Anything the guard cannot check is denied: parse limits, the 2 s time budget per
+  decision, the caps below, unreadable input, any internal error. Caps: input 8 MB, edited text
+  32 MB, brace alternatives 64, nesting depth 16, listings, operands and script-block producers
+  64 each, link segments 256.
+- *Protocol.* It always exits 0. A deny is the `hookSpecificOutput` JSON
+  (`permissionDecision: "deny"`) on stdout; an allow prints nothing. No `.openvulscan.json`
+  in the repository means allow everything.
+- *Hook wiring.* Claude Code treats a hook that exits non-zero or times out as non-blocking
+  unless the hook is configured with `onFailure: "block"`, so the hook process itself fails open
+  by default. A .NET first-run banner on stdout corrupts the JSON, so the command is
+  `DOTNET_NOLOGO=1 dotnet ovs guard claude-code`.
 
 ### Alternatives considered
 
@@ -155,3 +175,36 @@ an adversary. The CI gate in range mode (`--worktree --policy-range`) is the aut
 - Design-time builds rewrite `obj/` intermediates on every analysis, as in any IDE; sources and
   the index are never modified.
 - Reverting a root commit under the gate exits 2 (there is no `REVERT_HEAD^`).
+- Path comparison between git and MSBuild is case-sensitive outside Windows (macOS case and NFD
+  differences, a `.slnx` naming a project with different case, directory symlinks): staged text
+  may not be overlaid and the lookup of unsuppressible lines may miss (follow-up ovs-tri.30).
+- Gitignored MSBuild inputs such as `*.csproj.user` are invisible to the local gate; CI with a
+  fresh checkout sees none of them (ovs-tri.30).
+- CI range mode does not apply the "added lines are never suppressible" rule to existing human
+  suppressions (ovs-tri.30).
+
+**Guard residuals** (decision 9; follow-up bead ovs-tri.29). The guard is deliberately not a
+full shell parser; a determined agent can pass it, and the commit gate and CI catch the result.
+- *Shell grammar not fully modelled:* stdin piped into `{ }` or compound bodies
+  (`| { read x; bash; }`); shells reached through variables or `eval` (`bash -c "$l"`, `$SHELL`);
+  process substitution, aliases or functions defined on the same line, `source file`; PowerShell
+  backtick escapes, and `-EncodedCommand`, which is never decoded; computed paths
+  (`Join-Path`, `"$(...)"`); .NET calls and member calls on pipeline items outside the modelled
+  set; pipeline producers other than `Get-ChildItem` / `Get-Item`; recursive listings whose
+  names are only sampled; globs or braces in directory segments (`rm .open*/baseline.tsv`).
+- *Writers outside the listed families:* `dd`, `install`, `rsync`, `awk -i inplace`,
+  `python -c`, `node -e`, `find -delete`, `[IO.File]`; working-tree writers fed from git
+  objects (`apply`, `checkout-index`, `read-tree -u`, `reset --hard`, `stash`, `cherry-pick`,
+  `checkout <rev> -- .`); targets that are a parent directory (`rm -rf .config`); aliases
+  already in `.git/config`; `popd` and `cmd /c cd /d` tracking. Content changes to protected
+  files still end in exit 3 at commit.
+- *Shell writes into another repository* are not tracked; edit tools check both the target
+  file's repository and the session repository.
+- *A session cwd outside any repository* allows everything for shell tools.
+- *Repositories on network shares* (`\\wsl.localhost\...`) are not probed: edits get only the
+  path and marker check.
+- *`NotebookEdit`* is allowed (not C#).
+- *Nested repositories* that did not adopt the gate, and other names of the same machine or
+  user share, are not recognised.
+- *Known false denies:* literal array producers, `xargs -0 sh -c` loops, `Join-Path`
+  destinations. The agent stops and reports; the human decides.

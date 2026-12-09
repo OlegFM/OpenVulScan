@@ -82,6 +82,8 @@ dotnet run --project src/OpenVulScan.Cli -- baseline update|prune|diff   # updat
 
 # Commit gate (pre-commit check of the staged changes; exit 0 pass, 1 new findings, 2 analysis did not run, 3 policy violation)
 dotnet run --project src/OpenVulScan.Cli -- gate [--format text|json] [--output <file>] [--worktree] [--policy-range <from>..<to>]
+dotnet run --project src/OpenVulScan.Cli -- hook install|uninstall   # git pre-commit hook that runs the gate
+dotnet run --project src/OpenVulScan.Cli -- guard claude-code                # Claude Code PreToolUse hook: tool call JSON on stdin, deny JSON on stdout
 ```
 
 The gate is described in `docs/adr/005-agent-commit-gate.md`. Gate refusals (exit 2 or 3) are for the human: never bypass them with `--no-verify` and never add suppressions or baseline entries to get a commit through.
@@ -107,7 +109,7 @@ ProjectLoader (MSBuildWorkspace + MSBuildLocator)
   → Diagnostic[] → SARIF / JSON / text emitter
 ```
 
-Entry point: `src/OpenVulScan.Cli/Program.cs` → `AnalyzeCommand` → `AnalyzeCommandHandler` → `AnalysisRunner.RunAnalysisAsync`.
+Entry point: `src/OpenVulScan.Cli/Program.cs` → `AnalyzeCommand` → `AnalyzeCommandHandler` → `AnalysisRunner.RunAsync(AnalysisRequest)`.
 
 ### Project structure (one assembly per layer)
 
@@ -124,11 +126,17 @@ Entry point: `src/OpenVulScan.Cli/Program.cs` → `AnalyzeCommand` → `AnalyzeC
   - `DataFlowRule<TLattice>` exposes `Lattice`, `Transfer`, optional `EdgeRefiner`, and an `OnState(operation, state, context)` callback driven by the worklist solver.
 - `OpenVulScan.Rules.{Ast, DataFlow, PathSensitive, Taint, Performance}` — separate assemblies, one rule per file (filename = rule code), named `V3xxxRuleName.cs`.
 - `OpenVulScan.Sarif` — SARIF 2.1.0 emitter, JSON emitter, plain-text emitter.
-- `OpenVulScan.Cache` / `OpenVulScan.Configuration` — placeholders for incremental cache and YAML/JSON config (Phase 3+).
+- `OpenVulScan.Configuration` — `.openvulscan.json` loader (`OpenVulScanConfigLoader`, `OpenVulScanConfig`, `ConfigException`); `gate.rules`, baseline path, include/exclude.
+- `OpenVulScan.Cache` — placeholder for the incremental cache (Phase 3+).
+- `OpenVulScan.Cli` subfolders (agent commit gate, ADR-005):
+  - `Gate/` — `ovs gate`: pre-commit analysis of the index with overlay, policy checks, exit codes 0-3.
+  - `Guard/` — `ovs guard claude-code`: PreToolUse hook (shell and edit rules), fail-closed, always exits 0.
+  - `Git/` — git access layer (process runner, diff and name-status parsers).
+  - `Hook/` — `ovs hook install|uninstall` for the git `pre-commit` hook.
 
 ### Rule discovery is dynamic (assembly scan)
 
-`AnalysisRunner.CreateRuleRegistry()` scans `OpenVulScan.Rules.*.dll` in `AppContext.BaseDirectory` and calls `RuleRegistry.Scan(assembly)`. The CLI references the rule projects with plain `ProjectReference`s; their DLLs land next to the executable and are discovered at startup by scanning `OpenVulScan.Rules.*.dll`. When adding a new rules assembly, ensure its DLL ends up in the CLI output directory.
+`RuleRegistryFactory.CreateFromBaseDirectory()` scans `OpenVulScan.Rules.*.dll` in `AppContext.BaseDirectory` and calls `RuleRegistry.Scan(assembly)`. The CLI references the rule projects with plain `ProjectReference`s; their DLLs land next to the executable and are discovered at startup by scanning `OpenVulScan.Rules.*.dll`. When adding a new rules assembly, ensure its DLL ends up in the CLI output directory.
 
 ### Writing a new rule
 

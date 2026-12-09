@@ -584,3 +584,19 @@ See ADR-005 (`docs/adr/005-agent-commit-gate.md`).
   refuse, like unstaged project files.
 - **A18 Output.** The did-not-run report lists load messages and all compile errors; `Notice`
   prints for every status; an unknown status is an internal error.
+- **A19 Claude Code guard as built (§6.5).** `ovs guard claude-code` is a speed bump; the commit
+  gate's exit 3, the hook and the CI range gate decide. Differences from §6.5:
+  - git plumbing that writes refs or objects without running hooks is denied (`commit-tree`,
+    `update-ref`, `replace`, `fast-import`, `filter-branch`, `filter-repo`, `symbolic-ref`), as are
+    writes to any path with a `.git` segment; `hash-object`, `mktree`, `read-tree` and
+    `update-index` stay allowed.
+  - Both the session repository and the target repository (the nearest existing ancestor of an
+    edited file) are checked; either deny wins.
+  - The whole `.config/dotnet-tools.json` is protected, not only the `ovs` pin (tools are added
+    with `dotnet tool install`).
+  - Fail-closed with a 2 s time budget per decision: anything it cannot check (parse limits,
+    caps, internal errors) is denied. It always exits 0; a deny is JSON on stdout.
+  - The hook command is `DOTNET_NOLOGO=1 dotnet ovs guard claude-code`; the first-run banner
+    would otherwise corrupt the JSON.
+  - Residuals (shell grammar, other repositories, network shares, cwd outside a repository)
+    are listed in ADR-005, "Guard residuals".

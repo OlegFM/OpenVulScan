@@ -142,7 +142,8 @@ internal static partial class ShellCommandGuard
         foreach (var command in line.Commands)
         {
             GuardDeadline.Check();
-            var decision = EvaluateCommand(command, ref cwd, context, line.OverCapWords);
+            var producer = line.Producers.GetValueOrDefault(command);
+            var decision = EvaluateCommand(command, ref cwd, context, line.OverCapWords, producer);
             if (decision is not null)
             {
                 return decision;
@@ -153,7 +154,7 @@ internal static partial class ShellCommandGuard
     }
 
     private static GuardDecision? EvaluateCommand(
-        IReadOnlyList<string> tokens, ref string cwd, GuardContext context, IReadOnlySet<string> overCapWords)
+        IReadOnlyList<string> tokens, ref string cwd, GuardContext context, IReadOnlySet<string> overCapWords, IReadOnlyList<string>? producer)
     {
         // Redirection targets are writes (each distinct one checked once); the rest are the command's words.
         var words = new List<string>(tokens.Count);
@@ -225,7 +226,7 @@ internal static partial class ShellCommandGuard
             return EvaluateOvs(name, args);
         }
 
-        return EvaluateOther(name, args, cwd, context);
+        return EvaluatePipelinePaths(name, args, words, program, producer, cwd, context) ?? EvaluateOther(name, args, cwd, context);
     }
 
     // ---- environment ------------------------------------------------------------------------------------------

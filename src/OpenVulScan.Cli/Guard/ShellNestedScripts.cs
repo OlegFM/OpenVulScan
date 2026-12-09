@@ -82,7 +82,8 @@ internal static partial class ShellTokenizer
             foreach (var line in NestedLines(new ArraySegment<string>(command, start, command.Length - start)))
             {
                 var overCapWords = new HashSet<string>(StringComparer.Ordinal);
-                new Scanner(line, candidates, overCapWords, depth + 1) { ReaderChecks = false }.ScanCommands(untilCloseParen: false);
+                new Scanner(line, candidates, overCapWords, NewProducers(), depth + 1) { ReaderChecks = false }
+                    .ScanCommands(untilCloseParen: false);
             }
         }
 
@@ -342,7 +343,8 @@ internal static partial class ShellTokenizer
         {
             foreach (var line in NestedLines(command))
             {
-                new Scanner(line, commands, overCapWords, depth + 1) { ReaderChecks = ReaderChecks }.ScanCommands(untilCloseParen: false);
+                new Scanner(line, commands, overCapWords, producers, depth + 1) { ReaderChecks = ReaderChecks }
+                    .ScanCommands(untilCloseParen: false);
             }
         }
     }

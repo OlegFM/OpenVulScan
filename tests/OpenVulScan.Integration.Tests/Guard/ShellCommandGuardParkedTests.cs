@@ -113,10 +113,77 @@ public sealed class ShellCommandGuardParkedTests
         ("echo declare <<'EOF'\ngit commit -n -m x\nEOF", "", false),
         ("let x=1<<2\ngit commit -n -m x", "", true),
         ("if let x=1<<2; then :; fi\ngit commit -n -m x", "", true),
+
+        // R85 F1: a quoted comma is no array comma; both the joined and the word-by-word reading count
+        ("Set-Content -Value 'x,' global.json", "", true),
+        ("Add-Content -Value \"a,\" .openvulscan.json", "", true),
+        ("Out-File -InputObject 'x,' global.json", "", true),
+        ("Copy-Item -Filter 'a,' ../tpl/global.json .", "", true),
+        ("Set-Content -Value \"a, b\" -Path out.txt", "", false),
+        ("Remove-Item {global.json," + Words("a", 65) + "}", "", true),
+        ("rm x,/../global.json", "", true),
+
+        // R85 F3 (all platforms): a "??" segment is a glob only as the last one
+        ("rm ??", "", false),
+
+        // R85 F4: a Unicode dash makes the POSIX reading of cp / mv ambiguous
+        ("cp \u2013Destination . ../tpl/global.json", "", true),
+        ("mv \u2014Destination . ../tpl/global.json", "", true),
+
+        // R85 F5: bash does not brace-expand a here-string word; the script it feeds does
+        ("bash <<< {git,commit,-n,-m,x}", "", true),
+        ("cat <<< {a,b}", "", false),
+
+        // R85 F6: xargs anywhere in the wrapper chain
+        ("echo global.json | sudo xargs rm", "", true),
+        ("echo global.json | X=1 xargs rm", "", true),
+        ("echo global.json | nice xargs rm", "", true),
+        ("echo global.json | command xargs rm", "", true),
+        ("find . -name '*.tmp' | xargs rm", "", false),
+
+        // R85 P1: paths a pipeline binds to a PowerShell writer come from a Get-ChildItem / Get-Item producer
+        ("Get-ChildItem global.json | Remove-Item", "", true),
+        ("ls *.json | rm", "", true),
+        ("gci | Remove-Item", "", true),
+        ("Get-Item global.json | Remove-Item", "", true),
+        ("gci -Recurse | Remove-Item", "", true),
+        ("Get-ChildItem -Recurse -Filter *.json | Remove-Item", "", true),
+        ("gci -ErrorAction SilentlyContinue | Remove-Item", "", true),
+        ("gci ../tpl/*.json | Copy-Item -Destination .", "", true),
+        ("gci global.json | Set-Content -Value x", "", true),
+        ("Get-Content list.txt | Remove-Item", "", true),
+        ("Get-ChildItem -Recurse -Filter *.tmp | Remove-Item", "", false),
+        ("gci bin | Remove-Item -Recurse", "", false),
+        ("Get-ChildItem bin -Recurse | Remove-Item -Recurse -Force", "", false),
+        ("gci bin -ErrorAction SilentlyContinue -r | Remove-Item -Recurse", "", false),
+        ("gci -Name ../tpl | Remove-Item", "", true),
+        ("gci -Zz bin | Remove-Item", "", true),
+        ("gci .. -Recurse -Filter *.tmp | Remove-Item", "src", false),
+        ("gci .. -Recurse | Remove-Item", "src", true),
+        ("gci .husky -Recurse -Filter *.tmp | Remove-Item", "", true),
+        ("Get-ChildItem src -Recurse -Include *.bak, *.orig | Remove-Item", "", false),
+        ("Remove-Item -Recurse -Force bin,obj", "", false),
+        ("Get-ChildItem *.cs | ForEach-Object { Remove-Item $_ }", "", false),
+        ("Get-Content a.txt | Set-Content b.txt", "", false),
+        ("dotnet build | Tee-Object -FilePath build.log", "", false),
+
+        // R85 P2: a PowerShell writer with no path operand and no pipeline (parenthesised or computed arguments)
+        ("Remove-Item ('global.json')", "", true),
+        ("ri('global.json')", "", true),
+        ("Clear-Content (Get-ChildItem *.json)", "", true),
     ];
 
     [Fact]
     public void DecisionTable() => ShellCommandGuardTests.AssertTable(s_table);
+
+    [Fact]
+    public void LongPowerShellArrayIsJoinedInLinearTime()
+    {
+        // 80000 array items: joining them one by one into a string was quadratic (about 5 s, past the 2 s budget).
+        var command = "Set-Content -Path out.txt -Value " + string.Join(", ", Enumerable.Range(0, 80_000).Select(i => "f" + i));
+
+        Assert.Null(ShellCommandGuard.Evaluate(command, ShellCommandGuardTests.ContextAt(string.Empty)));
+    }
 
     [Fact]
     public void WindowsAdminSharesOfAnyHostAndNtPrefixesAreDenied()
@@ -137,6 +204,12 @@ public sealed class ShellCommandGuardParkedTests
             @"Remove-Item '\\localhost.\c$\temp\x.txt'",
             $@"Remove-Item '\??\{root}\global.json'",
             $@"Remove-Item '{root}\src\C:\x.txt'",
+            $@"Remove-Item '\??\UNC\localhost\{root[0]}$\{rest}\global.json'",
+            $@"rm '\??\UNC\localhost\{root[0]}$\{rest}\.openvulscan.json'",
+            $@"cmd /c del ""\??\UNC\localhost\{root[0]}$\{rest}\global.json""",
+            @"Remove-Item '\??\GLOBALROOT\Device\HarddiskVolume3\work\repo\global.json'",
+            @"Remove-Item '\??\UNC\otherhost\c$\work\x.txt'",
+            @"Remove-Item 'C:\x\??\y\z.txt'",
         })
         {
             Assert.True(ShellCommandGuard.Evaluate(command, context) is not null, command);

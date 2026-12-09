@@ -386,7 +386,13 @@ public sealed class EditGuardTests
             return;
         }
 
-        foreach (var path in new[] { @"\??\" + s_root + @"\global.json", s_root + @"\src\C:\A.cs" })
+        foreach (var path in new[]
+        {
+            @"\??\" + s_root + @"\global.json",
+            s_root + @"\src\C:\A.cs",
+            @"\??\UNC\localhost\" + s_root[0] + "$\\" + s_root[3..] + @"\global.json",
+            @"\??\GLOBALROOT\Device\HarddiskVolume3\x\A.cs",
+        })
         {
             Assert.True(EditGuard.Evaluate("Write", Input(new { file_path = path, content = "{}" }), s_context, _ => null) is not null, path);
         }
@@ -411,6 +417,17 @@ public sealed class EditGuardTests
         {
             Assert.True(EditGuard.Evaluate("Write", Input(new { file_path = path, content = "{}" }), s_context, _ => null) is not null, path);
         }
+    }
+
+    [Fact]
+    public void NetworkFileEditIsJudgedByItsMarkers()
+    {
+        var path = "//nohost.invalid/share/src/A.cs";
+        var silencing = Input(new { file_path = path, content = "// ovs:disable V3080\nclass A { }\n" });
+        var plain = Input(new { file_path = path, content = "class A { }\n" });
+
+        Assert.NotNull(EditGuard.EvaluateMarkers("Write", silencing, path, _ => null));
+        Assert.Null(EditGuard.EvaluateMarkers("Write", plain, path, _ => null));
     }
 
     [Fact]

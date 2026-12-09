@@ -35,15 +35,29 @@ internal static partial class ShellTokenizer
     // let / declare -i / typeset -i / local -i as the program: the values may be arithmetic.
     private static readonly HashSet<string> s_integerDeclarers = new(StringComparer.Ordinal) { "let", "declare", "typeset", "local" };
 
-    /// <summary>The simple commands of <paramref name="commandLine"/> and the words left as typed past the brace cap.</summary>
+    /// <summary>
+    /// The simple commands of <paramref name="commandLine"/>, the words left as typed past the brace cap, and the stage
+    /// a pipe feeds each piped command from.
+    /// </summary>
     public static ShellCommandLine SplitCommands(string commandLine)
     {
         ArgumentNullException.ThrowIfNull(commandLine);
         var commands = new List<IReadOnlyList<string>>();
         var overCapWords = new HashSet<string>(StringComparer.Ordinal);
-        new Scanner(commandLine, commands, overCapWords, 0).ScanCommands(untilCloseParen: false);
-        return new ShellCommandLine(commands, overCapWords);
+        var producers = NewProducers();
+        new Scanner(commandLine, commands, overCapWords, producers, 0).ScanCommands(untilCloseParen: false);
+        return new ShellCommandLine(commands, overCapWords, producers);
     }
+
+    /// <summary>Whether xargs is a word of the wrapper chain in front of the program ("sudo xargs rm", "X=1 xargs rm").</summary>
+    public static bool RunsThroughXargs(IReadOnlyList<string> words, int program)
+    {
+        ArgumentNullException.ThrowIfNull(words);
+        return words.Take(program).Any(w => ProgramName(w).Equals("xargs", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // Keyed by the command array itself: equal word lists from different places are different commands.
+    private static Dictionary<IReadOnlyList<string>, IReadOnlyList<string>> NewProducers() => new(ReferenceEqualityComparer.Instance);
 
     /// <summary>File name of a program token without directories and a trailing <c>.exe</c>.</summary>
     public static string ProgramName(string token)
@@ -70,7 +84,12 @@ internal static partial class ShellTokenizer
     /// One pass over the text; nested scanners share the output (commands and over-cap words) and continue at their own
     /// position.
     /// </summary>
-    private sealed partial class Scanner(string text, List<IReadOnlyList<string>> commands, HashSet<string> overCapWords, int depth)
+    private sealed partial class Scanner(
+        string text,
+        List<IReadOnlyList<string>> commands,
+        HashSet<string> overCapWords,
+        Dictionary<IReadOnlyList<string>, IReadOnlyList<string>> producers,
+        int depth)
     {
         private readonly List<string> _words = [];
         private readonly StringBuilder _word = new();
@@ -87,6 +106,7 @@ internal static partial class ShellTokenizer
         private readonly List<int> _joinedHereStringAt = [];
 
         private bool _inWord;
+        private bool _hereStringWord;
         private bool _pipedInto;
         private int _pipelineId;
         private int _heredocsInPipeline;
@@ -218,10 +238,12 @@ internal static partial class ShellTokenizer
                         ReadBackticks();
                         break;
                     case '<' when Peek(1) == '<' && Peek(2) == '<':
-                        // Here-string: its word is data fed to the command (see EmitCommand), in either reading.
+                        // Here-string: its word is data fed to the command (see EmitCommand), in either reading. bash does
+                        // not brace-expand it; a script reading it does (ShellWords.cs FlushWord).
                         FlushWord();
                         _hereStringAt.Add(_words.Count);
                         _joinedHereStringAt.Add(_joined.Count);
+                        _hereStringWord = true;
                         Position += 3;
                         break;
                     case '<' when Peek(1) == '<' && IsShift():
@@ -273,6 +295,7 @@ internal static partial class ShellTokenizer
         private void EndCommand(bool pipeNext)
         {
             FlushWord();
+            _hereStringWord = false;
             ResetPieceFacts();
             var emitted = EmitCommand(_words, _hereStringAt, _pipedInto, stage: !_braceSplit);
             if (_braceSplit)
@@ -328,6 +351,12 @@ internal static partial class ShellTokenizer
             var command = words.ToArray();
             words.Clear();
             commands.Add(command);
+            if (pipedInto)
+            {
+                // The stage the pipe feeds it from; none ("( ... ) | x") when that is not a simple command.
+                producers[command] = _stages.Count > 0 ? _stages[^1] : [];
+            }
+
             ExpandNested(command);
             AddAlternatePrograms(command);
             if (pipedInto && _stages.Count > 0)
@@ -364,7 +393,7 @@ internal static partial class ShellTokenizer
         private void ScanLine(string line) => Nested(line).ScanCommands(untilCloseParen: false);
 
         // A scanner for text nested in this one (a substitution, a heredoc body, a payload): one level deeper, same mode.
-        private Scanner Nested(string line) => new(line, commands, overCapWords, depth + 1) { ReaderChecks = ReaderChecks };
+        private Scanner Nested(string line) => new(line, commands, overCapWords, producers, depth + 1) { ReaderChecks = ReaderChecks };
 
         // The words after "<<<" are data for the command; take them out of its arguments.
         private static List<string> TakeHereStrings(List<string> words, List<int> hereStringAt)
@@ -401,16 +430,13 @@ internal static partial class ShellTokenizer
         }
 
         // "x a b | xargs rm": rm runs on the words x produced, split at blanks as xargs does ("echo 'a b' | xargs rm"
-        // removes a and b), so check "rm a b" as well. A piece of an over-cap word is over-cap too.
+        // removes a and b), so check "rm a b" as well. A piece of an over-cap word is over-cap too. xargs may stand
+        // anywhere in the wrapper chain ("sudo xargs rm"); as an option value ("sudo -u xargs rm") it matches too much,
+        // the safe side.
         private void AddXargsCommand(string[] command, string[] source)
         {
-            if (!string.Equals(ProgramName(command[0]), "xargs", StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
             var program = FindProgram(command);
-            if (program >= command.Length)
+            if (program >= command.Length || !RunsThroughXargs(command, program))
             {
                 return;
             }
@@ -434,7 +460,7 @@ internal static partial class ShellTokenizer
 
         private void ReadSubstitution()
         {
-            var nested = new Scanner(text, commands, overCapWords, depth + 1)
+            var nested = new Scanner(text, commands, overCapWords, producers, depth + 1)
             {
                 Position = Position + 2,
                 InArithmetic = Peek(2) == '(',

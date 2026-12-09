@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace OpenVulScan;
 
 /// <summary>
@@ -101,13 +103,17 @@ internal static partial class ShellWriteTargets
     /// <c>-Destination DIR</c> or else the last operand; the other operands are sources. A destination directory
     /// receives each source under its own name ("cp ../tpl/global.json ." writes ./global.json); a move also removes
     /// its sources. An option the tables do not know may take a value, so then every operand is a possible destination.
+    /// Copy-Item / Move-Item are read word by word and with "a, b" arrays joined (<see cref="PowerShellReadings"/>).
     /// </summary>
-    public static bool CopyMoveWrites(string name, List<string> args, string cwd, GuardContext context)
-    {
-        var (operands, targetDirectory, ambiguous) = s_posixCopyMove.Contains(name)
-            ? ReadPosixCopyMove(args)
-            : ReadPowerShellCopyMove(args);
+    public static bool CopyMoveWrites(string name, List<string> args, string cwd, GuardContext context) =>
+        s_posixCopyMove.Contains(name)
+            ? CopyMoveWrites(name, ReadPosixCopyMove(args), cwd, context)
+            : PowerShellReadings(args).Any(reading => CopyMoveWrites(name, ReadPowerShellCopyMove(reading), cwd, context));
 
+    private static bool CopyMoveWrites(
+        string name, (List<string> Operands, string? TargetDirectory, bool Ambiguous) parsed, string cwd, GuardContext context)
+    {
+        var (operands, targetDirectory, ambiguous) = parsed;
         if (s_moves.Contains(name) && operands.Any(o => GuardedPaths.IsGuardedToken(o, cwd, context)))
         {
             return true;
@@ -175,6 +181,12 @@ internal static partial class ShellWriteTargets
             {
                 // cp / mv are Copy-Item / Move-Item in Windows PowerShell: "-Destination:." names a path.
                 operands.Add(colonValue);
+                ambiguous = true;
+            }
+            else if (!endOfOptions && arg.Length > 1 && arg[0] != '-' && IsDash(arg[0]))
+            {
+                // "–Destination ." (an en dash) is a PowerShell parameter: it may take the next word as its value.
+                operands.Add(arg);
                 ambiguous = true;
             }
             else if (endOfOptions || arg.Length < 2 || arg[0] != '-')
@@ -287,11 +299,43 @@ internal static partial class ShellWriteTargets
     /// values of -Path / -LiteralPath / -FilePath / -NewName (as any unique prefix, "-Param value" or "-Param:value"),
     /// New-Item's -Name, and the positionals, except the second positional of Set-Content / Add-Content / Out-File
     /// (-Value / -Encoding). -Value, -InputObject, -Encoding and the like are data. An unknown parameter makes every
-    /// other word a path. "a,b" arrays are split.
+    /// other word a path. "a,b" arrays are split. Both readings of <see cref="PowerShellReadings"/> count.
     /// </summary>
     public static List<string> PowerShellWritten(string name, List<string> args)
     {
         ArgumentNullException.ThrowIfNull(args);
+        return PowerShellReadings(args).SelectMany(reading => WrittenIn(name, reading)).Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// The words of a PowerShell command, as they are and with "a, b" / "a ,b" / "a , b" joined into one array word
+    /// ("a,b"). The scanner drops quotes, so a quoted comma ("-Value 'x,' global.json") cannot be told from an array
+    /// comma: a deny-list checks both readings.
+    /// </summary>
+    public static IEnumerable<List<string>> PowerShellReadings(List<string> args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        yield return args;
+        var joined = JoinArrays(args);
+        if (joined.Count != args.Count)
+        {
+            yield return joined;
+        }
+    }
+
+    /// <summary>Whether the command moves (and so removes its sources).</summary>
+    public static bool IsMove(string name) => s_moves.Contains(name);
+
+    /// <summary>Copy-Item / Move-Item with a source of its own (-Path / -LiteralPath or a positional), in either reading.</summary>
+    public static bool HasPowerShellSource(List<string> args) =>
+        PowerShellReadings(args).Any(reading =>
+        {
+            var parsed = ReadPowerShellArguments(reading);
+            return parsed.Paths.Count > 0 || parsed.Positionals.Count > 0;
+        });
+
+    private static List<string> WrittenIn(string name, List<string> args)
+    {
         var parsed = ReadPowerShellArguments(args);
         var paths = parsed.Paths.Concat(parsed.Destinations).ToList();
         var positionals = parsed.Positionals;
@@ -323,19 +367,18 @@ internal static partial class ShellWriteTargets
             var operand = arg.StartsWith('-') ? PowerShellColonValue(arg) : PowerShellColonValue(arg) ?? arg;
             if (operand is not null)
             {
+                // One name to bash ("x,/../global.json" is ./global.json), an array to PowerShell's rm.
                 written.Add(operand);
-                written.AddRange(operand.Contains(',', StringComparison.Ordinal) ? SplitArrays([operand]) : []);
+                written.AddRange(operand.Contains(',', StringComparison.Ordinal) ? SplitArray(operand) : []);
             }
         }
 
         return written;
     }
 
-    // "-Name value", "-Name:value" and switches; any other word is a positional. "a, b", "a ,b" and "a , b" are one
-    // array to PowerShell: the words are joined first ("a,b"), and the arrays split where they are used.
+    // "-Name value", "-Name:value" and switches; any other word is a positional. Arrays are split where they are used.
     private static PowerShellArguments ReadPowerShellArguments(List<string> args)
     {
-        args = JoinArrays(args);
         var parsed = new PowerShellArguments([], [], [], [], Ambiguous: false);
         var ambiguous = false;
         for (var i = 0; i < args.Count; i++)
@@ -417,30 +460,53 @@ internal static partial class ShellWriteTargets
         return colon >= 2 && IsDash(arg[0]) && !arg.AsSpan(1, colon - 1).ContainsAnyExcept(s_letters) ? arg[(colon + 1)..] : null;
     }
 
-    // PowerShell takes the en dash, em dash and horizontal bar for "-" in front of a parameter name.
-    private static bool IsDash(char c) => c is '-' or '\u2013' or '\u2014' or '\u2015';
+    /// <summary>PowerShell takes the en dash, em dash and horizontal bar for "-" in front of a parameter name.</summary>
+    public static bool IsDash(char c) => c is '-' or '\u2013' or '\u2014' or '\u2015';
 
+    // Linear in the total length (a word appended to a string per step was quadratic).
     private static List<string> JoinArrays(List<string> args)
     {
         var joined = new List<string>(args.Count);
+        StringBuilder? current = null;
         foreach (var arg in args)
         {
-            if (joined.Count > 0 && (joined[^1].EndsWith(',') || arg.StartsWith(',')))
+            GuardDeadline.Check();
+            if (current is not null && ((current.Length > 0 && current[^1] == ',') || arg.StartsWith(',')))
             {
-                joined[^1] += arg;
+                current.Append(arg);
+                continue;
             }
-            else
+
+            if (current is not null)
             {
-                joined.Add(arg);
+                joined.Add(current.ToString());
             }
+
+            current = new StringBuilder(arg);
+        }
+
+        if (current is not null)
+        {
+            joined.Add(current.ToString());
         }
 
         return joined;
     }
 
-    // PowerShell arrays: "a.cs,global.json" names two paths.
-    private static IEnumerable<string> SplitArrays(IEnumerable<string> values) =>
-        values.SelectMany(v => v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    // PowerShell arrays: "a.cs,global.json" names two paths. A brace group past the cap ("{global.json,a1,...}") stays
+    // whole as well: the path check must meet it to fail closed.
+    private static IEnumerable<string> SplitArrays(IEnumerable<string> values) => values.SelectMany(SplitArray);
+
+    private static IEnumerable<string> SplitArray(string value)
+    {
+        if (!value.Contains(',', StringComparison.Ordinal))
+        {
+            return [value];
+        }
+
+        var parts = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return value.Contains('{', StringComparison.Ordinal) ? parts.Prepend(value) : parts;
+    }
 
     // The destination itself, or, when it is a directory, each source's name inside it.
     private static bool Writes(string destination, IEnumerable<string> sources, bool isDirectory, string cwd, GuardContext context)

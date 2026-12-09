@@ -20,6 +20,15 @@ internal static partial class ShellTokenizer
             var word = _word.ToString();
             _word.Clear();
             _inWord = false;
+            if (_hereStringWord)
+            {
+                // "bash <<< {git,commit,-n}": the here-string is the text as typed, in both readings.
+                _hereStringWord = false;
+                _activeAt.Clear();
+                AddWord(word, split: true, joined: true);
+                return;
+            }
+
             if (!_activeAt.Exists(i => word[i] is '{' or '}'))
             {
                 _activeAt.Clear();

@@ -68,6 +68,38 @@ internal static class EditGuard
         }
     }
 
+    /// <summary>
+    /// An edit of a file no repository is opened for (a network path, R85 T12): only the silencing markers of the C#,
+    /// project or solution file are compared, the file taken as the root of its own repository (so every ".." item of a
+    /// project counts as leaving it, the safe side). <paramref name="fullPath"/> is where the file is read.
+    /// </summary>
+    public static GuardDecision? EvaluateMarkers(string toolName, JsonElement toolInput, string fullPath, Func<string, string?> readFile)
+    {
+        ArgumentNullException.ThrowIfNull(toolName);
+        ArgumentNullException.ThrowIfNull(fullPath);
+        ArgumentNullException.ThrowIfNull(readFile);
+
+        if (!IsEditTool(toolName) || GateFileKinds.GetCategory(fullPath) == GateFileCategory.Other)
+        {
+            return null;
+        }
+
+        if (!TryReadReplacements(toolName, toolInput, out var content, out var replacements))
+        {
+            return new GuardDecision(Unreadable);
+        }
+
+        var relative = fullPath[(fullPath.Replace('\\', '/').LastIndexOf('/') + 1)..];
+        try
+        {
+            return EvaluateMarkerChange(toolName, fullPath, relative, content, replacements, readFile);
+        }
+        catch (ShellUncheckableException ex)
+        {
+            return Deny(toolName, fullPath, ex.Message);
+        }
+    }
+
     private static GuardDecision? EvaluateFile(
         string toolName, string filePath, string? content, List<Replacement> replacements, GuardContext context, Func<string, string?> readFile)
     {
@@ -89,11 +121,17 @@ internal static class EditGuard
             return null;
         }
 
-        var before = Lf(readFile(fullPath) ?? string.Empty);
         // Relative to the root as the device-free path ("\\?\X:\repo\..." is "X:/repo/..."): the depth of a project file
         // decides whether its "..\" items leave the repository.
         var relative = Path.GetRelativePath(context.RepoRoot, GuardedPaths.NormalizeDevicePath(fullPath.Replace('\\', '/'))).Replace('\\', '/');
+        return EvaluateMarkerChange(toolName, fullPath, relative, content, replacements, readFile);
+    }
 
+    // The file's text before and after the tool call, compared by their silencing markers.
+    private static GuardDecision? EvaluateMarkerChange(
+        string toolName, string fullPath, string relative, string? content, List<Replacement> replacements, Func<string, string?> readFile)
+    {
+        var before = Lf(readFile(fullPath) ?? string.Empty);
         string after;
         if (content is not null)
         {

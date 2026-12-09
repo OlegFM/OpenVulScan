@@ -75,6 +75,27 @@ internal static class ClaudeCodeGuard
                 return fileDecision;
             }
 
+            // A network path opens no repository (a lookup there can take seconds): its silencing markers are judged alone.
+            var networkDecision = GuardedPaths.IsNetworkPath(canonical) ? EditGuard.EvaluateMarkers(toolName, input, canonical, readFile) : null;
+            if (networkDecision is not null)
+            {
+                return networkDecision;
+            }
+
+            // Links lead elsewhere: the repository the path is written in has its say too (also with the working directory
+            // outside any repository, or the path written with 8.3 names).
+            if (!string.Equals(real, canonical, StringComparison.Ordinal) && NearestExistingDirectory(canonical) is { } lexicalStart)
+            {
+                var lexicalContext = await CreateContextAsync(lexicalStart, workingDirectory, readFile, ct).ConfigureAwait(false);
+                var lexicalDecision = lexicalContext is null || SameRoot(lexicalContext, fileContext)
+                    ? null
+                    : EditGuard.Evaluate(toolName, input, lexicalContext, readFile);
+                if (lexicalDecision is not null)
+                {
+                    return lexicalDecision;
+                }
+            }
+
             // The working directory's repository adds its guarded paths (its hooks directory may lie outside the work tree).
             // A file that lies in its work tree as written but in no or another adopted repository once links are followed
             // ("A.cs" linked to a file outside) gets its silencing rules too.
@@ -84,8 +105,7 @@ internal static class ClaudeCodeGuard
             }
 
             var cwdContext = await CreateContextAsync(workingDirectory, workingDirectory, readFile, ct).ConfigureAwait(false);
-            if (cwdContext is null || (fileContext is not null
-                && string.Equals(fileContext.RepoRoot, cwdContext.RepoRoot, StringComparison.OrdinalIgnoreCase)))
+            if (cwdContext is null || SameRoot(cwdContext, fileContext))
             {
                 return null;
             }
@@ -145,6 +165,9 @@ internal static class ClaudeCodeGuard
 
         return null;
     }
+
+    private static bool SameRoot(GuardContext context, GuardContext? other) =>
+        other is not null && string.Equals(context.RepoRoot, other.RepoRoot, StringComparison.OrdinalIgnoreCase);
 
     // The path as written (its directories' links followed, not the file's own) lies in the work tree of the root.
     private static bool IsLexicallyUnder(string path, string repoRoot)

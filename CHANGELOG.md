@@ -26,11 +26,18 @@ All notable changes to this project are documented in this file. The format is b
   `[SuppressMessage]`, `auto-generated`, `Compile Remove`) or drop a project from a solution. Input
   it cannot read is denied. Edits are checked against the repository of the edited file (CRLF files,
   newly created files, imports, foreign SDKs and Windows stream or 8.3 names included), and a file
-  that lies in the working directory's repository through a link gets that repository's rules too.
-  Where bash and PowerShell read a command differently, both readings are checked: a `{` or `}`
-  in argument position, glued script blocks (`%{ … }`, `ForEach-Object{ … }`), `a, b` arrays and
-  Unicode dashes. A brace expansion past 64 alternatives is denied unless the word is plain data,
-  and the admin share of any other host and `\??\` paths are denied as uncheckable.
+  that lies in the working directory's repository through a link gets that repository's rules too,
+  as does the repository the path is written in; a C#/project edit on a network path is judged by
+  its silencing markers alone. Where bash and PowerShell read a command differently, both readings
+  are checked: a `{` or `}` in argument position, glued script blocks (`%{ … }`,
+  `ForEach-Object{ … }`), `a, b` arrays (with and without joining, since a quoted `'x,'` looks the
+  same) and Unicode dashes. A PowerShell writer fed by a pipe is checked against the items
+  `Get-ChildItem`/`Get-Item` list (paths, `-Filter`/`-Include`, `-Recurse`); any other producer, and
+  a writer whose path is not a plain word (`Remove-Item ('global.json')`), is denied as uncheckable.
+  `xargs` anywhere in the wrapper chain (`sudo xargs rm`) gets the piped words. A brace expansion
+  past 64 alternatives is denied unless the word is plain data; `\??\` paths are read as `\\?\`
+  (so `\??\UNC\localhost\c$\…` is `c:\…`), and the admin share of any other host, other `??`
+  segments and other device paths are denied as uncheckable.
 - **`ovs hook install` / `ovs hook uninstall`** — write or remove the git `pre-commit` hook that runs
   `dotnet ovs gate` (it honours `core.hooksPath` and linked worktrees). The hook skips repositories
   without `.openvulscan.json`, exits 2 with `dotnet tool restore` advice when the tool is not

@@ -295,6 +295,50 @@ public sealed class ClaudeCodeGuardTests
     }
 
     [Fact]
+    public async Task SymlinkInsideRepoIsCheckedForSilencingWithCwdOutsideAnyRepo()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var outside = Path.Combine(Path.GetTempPath(), "ovs-target-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        try
+        {
+            var target = Path.Combine(outside, "A.cs");
+            await File.WriteAllTextAsync(target, "class A { }\n");
+            var link = Path.Combine(repo.Root, "A.cs");
+            try
+            {
+                File.CreateSymbolicLink(link, target);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                return; // symlink creation not permitted here
+            }
+
+            // The working directory is outside any repository: only the repository the path is written in can tell.
+            var silencing = Hook("Edit", new { file_path = link, old_string = "class A { }", new_string = "// ovs:disable V3080\nclass A { }" }, outside);
+            var plain = Hook("Edit", new { file_path = link, old_string = "class A { }", new_string = "class A { int x; }" }, outside);
+
+            Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(silencing, Read, CancellationToken.None));
+            Assert.Null(await ClaudeCodeGuard.EvaluateAsync(plain, Read, CancellationToken.None));
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task NetworkPathEditIsJudgedByItsMarkers()
+    {
+        var cwd = Path.GetTempPath();
+        var silencing = Hook("Write", new { file_path = "//nohost.invalid/share/src/A.cs", content = "// ovs:disable V3080\nclass A { }\n" }, cwd);
+        var plain = Hook("Write", new { file_path = "//nohost.invalid/share/src/A.cs", content = "class A { }\n" }, cwd);
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(silencing, _ => null, CancellationToken.None));
+        Assert.Null(await ClaudeCodeGuard.EvaluateAsync(plain, _ => null, CancellationToken.None));
+    }
+
+    [Fact]
     public void NetworkPathsAreNotProbedForTheNearestDirectory() =>
         // On Windows the admin share usually exists, so a probe would find it; a network lookup can take seconds.
         Assert.Null(ClaudeCodeGuard.NearestExistingDirectory("//localhost/C$/Windows/x.cs"));

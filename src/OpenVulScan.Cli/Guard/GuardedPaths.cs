@@ -8,7 +8,7 @@ namespace OpenVulScan;
 /// This is a deny-list, so every comparison ignores case on every OS (macOS and Windows file systems do; over-matching
 /// on Linux is the safe side).
 /// </summary>
-internal static class GuardedPaths
+internal static partial class GuardedPaths
 {
     private const StringComparison Comparison = StringComparison.OrdinalIgnoreCase;
 
@@ -175,11 +175,19 @@ internal static class GuardedPaths
     /// Windows only: <c>//?/X:/</c> and <c>//./X:/</c> become <c>X:/</c>, <c>//?/UNC/</c> becomes <c>//</c>, and the admin
     /// share of this machine (<c>//localhost/X$/</c>) becomes <c>X:/</c>; any other device path, and the admin share of any
     /// other host (which may be this machine under another name: "127.0.0.2", "localhost.", a DNS alias), is uncheckable.
+    /// The NT object prefix <c>\??\</c> is <c>\\?\</c> to Windows: <c>/??/</c> and, made full, <c>X:/??/</c> are read as
+    /// <c>//?/</c>; a <c>??</c> segment anywhere else but last (a glob there) is uncheckable.
     /// </summary>
     internal static string NormalizeDevicePath(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        if (!OperatingSystem.IsWindows() || !path.StartsWith("//", StringComparison.Ordinal))
+        if (!OperatingSystem.IsWindows())
+        {
+            return path;
+        }
+
+        path = NtObjectPrefix(path);
+        if (!path.StartsWith("//", StringComparison.Ordinal))
         {
             return path;
         }
@@ -210,6 +218,23 @@ internal static class GuardedPaths
         }
 
         return adminShare ? throw new ShellUncheckableException("the guard cannot check an admin share of another host") : path;
+    }
+
+    private static string NtObjectPrefix(string path)
+    {
+        if (path.StartsWith("/??/", StringComparison.Ordinal))
+        {
+            return "//?/" + path[4..];
+        }
+
+        if (path.Length > 6 && IsDrive(path[..2]) && path.AsSpan(2).StartsWith("/??/", StringComparison.Ordinal))
+        {
+            return "//?/" + path[6..];
+        }
+
+        return path.Contains("/??/", StringComparison.Ordinal)
+            ? throw new ShellUncheckableException("the guard cannot check a path with a \"??\" segment")
+            : path;
     }
 
     private static bool IsDrive(string segment) => segment.Length == 2 && char.IsAsciiLetter(segment[0]) && segment[1] == ':';

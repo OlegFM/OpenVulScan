@@ -78,7 +78,13 @@ dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.slnx
 dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.csproj --format sarif --output result.sarif
 dotnet run --project src/OpenVulScan.Cli -- rules list
 dotnet run --project src/OpenVulScan.Cli -- baseline create OpenVulScan.slnx
+dotnet run --project src/OpenVulScan.Cli -- baseline update|prune|diff   # update/prune/diff the baseline (see --rules, --tags, --baseline)
+
+# Commit gate (pre-commit check of the staged changes; exit 0 pass, 1 new findings, 2 analysis did not run, 3 policy violation)
+dotnet run --project src/OpenVulScan.Cli -- gate [--format text|json] [--output <file>] [--worktree] [--policy-range <from>..<to>]
 ```
+
+The gate is described in `docs/adr/005-agent-commit-gate.md`. Gate refusals (exit 2 or 3) are for the human: never bypass them with `--no-verify` and never add suppressions or baseline entries to get a commit through.
 
 CI matrix: Windows / Linux / macOS on `.NET 10.x` (see `.github/workflows/build.yml`). Tests emit `.trx` artifacts.
 

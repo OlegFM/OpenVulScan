@@ -19,6 +19,10 @@ All notable changes to this project are documented in this file. The format is b
   adds are never suppressed, except lines a merge brings from the other parent. The text report
   goes to stderr; `--format json` writes JSON to stdout or `--output`. `--worktree` analyses the
   checked-out files (CI); `--policy-range <from>..<to>` adds the range's policy changes for review.
+- **Commit gate documentation** — ADR-005 (`docs/adr/005-agent-commit-gate.md`) records the gate
+  decisions, exit-code contract and accepted residual risks; the design spec gains an amendments
+  section (A1-A18); the README has a `Commit gate` section (configuration, exit codes, hook setup
+  with `ovs hook install` or a Husky.Net/lefthook/pre-commit one-liner, human-only operations).
 - **`.openvulscan.json` loader** — `OpenVulScanConfigLoader.Parse` reads the commit-gate config
   (`solution`, `baseline`, `gate.rules`, `exclude`). Comments and trailing commas are allowed;
   unknown properties, wrong types and rooted or `..` paths are rejected with a `ConfigException`

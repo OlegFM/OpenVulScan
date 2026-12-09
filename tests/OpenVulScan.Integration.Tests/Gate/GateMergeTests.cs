@@ -1,20 +1,90 @@
 using Xunit;
+using static OpenVulScan.Tests.GateSolutionFixture;
 
 namespace OpenVulScan.Tests;
 
 /// <summary>
-/// Ruling R67: while a merge is in progress, lines that come from the other parent keep their human suppressions;
-/// only lines added against every parent are unsuppressible (fake analysis, no MSBuild).
+/// Ruling R67, amendment A2: while a merge or cherry-pick is in progress, what comes from the other parent (human
+/// suppressions, a tool-pin bump, a re-baseline) was approved there and passes; only lines added against every parent
+/// are unsuppressible. The conflicted scenarios load the real solution; the others check the unsuppressible line
+/// sets with a fake analysis.
 /// </summary>
+[Collection(MsBuildCollection.Name)]
 public sealed class GateMergeTests
 {
     /// <summary>App/A.cs on the feature branch: a human's legacy method with its suppression (lines 3-4).</summary>
     private const string Feature =
         "class A\n{\n    // ovs:disable-next-line V3001\n    void M(int a) { if (a == a) { } }\n}\n";
 
+    /// <summary>master's member, added where the feature branch adds <see cref="SuppressedMember"/>.</summary>
+    private const string TwiceMember = "    public int Twice(int x) => x * 2;\n";
+
     private static readonly CancellationToken s_ct = CancellationToken.None;
 
     private static GateOptions Index(TempGitRepo temp) => new(temp.Root, Worktree: false, PolicyRange: null);
+
+    [Fact]
+    public async Task ConflictedMergeBringingHumanSuppressionIsNotViolation()
+    {
+        using var temp = await DivergedAsync();
+        var merge = await temp.GitRawAsync("merge", "--no-ff", "--no-edit", "feature");
+        Assert.NotEqual(0, merge.ExitCode);
+        temp.WriteFile(CalcPath, WithMember(CalcSource, TwiceMember + "\n" + SuppressedMember));
+        await temp.GitAsync("add", CalcPath);
+
+        var report = await RunGateAsync(temp, Index(temp));
+
+        Assert.Empty(report.PolicyViolations);
+        Assert.Empty(report.NewFindings);
+        Assert.Equal(GateExitCode.Pass, report.ExitCode);
+        Assert.Equal(1, report.BaselinedCount);
+    }
+
+    [Fact]
+    public async Task ConflictedCherryPickOfHumanSuppressionIsNotViolation()
+    {
+        using var temp = await DivergedAsync();
+        var pick = await temp.GitRawAsync("cherry-pick", "feature");
+        Assert.NotEqual(0, pick.ExitCode);
+        temp.WriteFile(CalcPath, WithMember(CalcSource, TwiceMember + "\n" + SuppressedMember));
+        await temp.GitAsync("add", CalcPath);
+
+        var report = await RunGateAsync(temp, Index(temp));
+
+        Assert.Empty(report.PolicyViolations);
+        Assert.Empty(report.NewFindings);
+        Assert.Equal(GateExitCode.Pass, report.ExitCode);
+    }
+
+    [Fact]
+    public async Task ConflictedMergeBringingPinBumpAndRebaselineIsNotViolation()
+    {
+        // master pins ovs 1.0.0 and carries Lib/Old.cs, whose finding that version did not report (not in the
+        // baseline). The human bumps the pin to 1.1.0 on feature and re-baselines; both branches edit Calc.Add.
+        using var temp = await CreateAsync();
+        temp.WriteFile(".config/dotnet-tools.json", Manifest("1.0.0"));
+        temp.WriteFile("Lib/Old.cs", "namespace Lib;\n\npublic class Old\n{\n" + BugMember + "}\n");
+        await HumanCommitAsync(temp, "human: pin ovs 1.0.0, old code");
+        await temp.GitAsync("checkout", "-q", "-b", "feature");
+        temp.WriteFile(".config/dotnet-tools.json", Manifest("1.1.0"));
+        temp.WriteFile(CalcPath, CalcSource.Replace("=> x + y", "=> checked(x + y)", StringComparison.Ordinal));
+        await CreateBaselineAsync(temp, expectedRows: 2);
+        await HumanCommitAsync(temp, "human: ovs 1.1.0 and re-baseline");
+        await temp.GitAsync("checkout", "-q", "master");
+        temp.WriteFile(CalcPath, CalcSource.Replace("=> x + y", "=> y + x", StringComparison.Ordinal));
+        await temp.CommitAllAsync("master: y + x");
+        var merge = await temp.GitRawAsync("merge", "--no-ff", "--no-edit", "feature");
+        Assert.NotEqual(0, merge.ExitCode);
+        temp.WriteFile(CalcPath, CalcSource.Replace("=> x + y", "=> checked(y + x)", StringComparison.Ordinal));
+        await temp.GitAsync("add", CalcPath);
+
+        var report = await RunGateAsync(temp, Index(temp) with { RunningToolVersion = "1.1.0" });
+
+        Assert.Empty(report.PolicyViolations);
+        Assert.Empty(report.NewFindings);
+        Assert.Equal(GateExitCode.Pass, report.ExitCode);
+        Assert.Equal(2, report.BaselinedCount);
+    }
 
     [Fact]
     public async Task MergeLinesFromOtherParentAreSuppressible()
@@ -87,4 +157,32 @@ public sealed class GateMergeTests
         await temp.GitAsync("merge", "-q", "--no-ff", "--no-commit", "feature").ConfigureAwait(false);
         return temp;
     }
+
+    /// <summary>
+    /// The gate solution; a feature branch where a human appends <see cref="SuppressedMember"/> to Calc; master
+    /// appends <see cref="TwiceMember"/> at the same place (so merging or picking feature conflicts); on master.
+    /// </summary>
+    private static async Task<TempGitRepo> DivergedAsync()
+    {
+        var temp = await CreateAsync().ConfigureAwait(false);
+        try
+        {
+            await temp.GitAsync("checkout", "-q", "-b", "feature").ConfigureAwait(false);
+            temp.WriteFile(CalcPath, WithMember(CalcSource, SuppressedMember));
+            await HumanCommitAsync(temp, "human: suppressed check").ConfigureAwait(false);
+            await temp.GitAsync("checkout", "-q", "master").ConfigureAwait(false);
+            temp.WriteFile(CalcPath, WithMember(CalcSource, TwiceMember));
+            await temp.CommitAllAsync("master: twice").ConfigureAwait(false);
+            return temp;
+        }
+        catch
+        {
+            temp.Dispose();
+            throw;
+        }
+    }
+
+    private static string Manifest(string version) =>
+        "{\n  \"version\": 1,\n  \"isRoot\": true,\n  \"tools\": {\n    \"openvulscan.cli\": {\n"
+        + $"      \"version\": \"{version}\",\n      \"commands\": [\"ovs\"]\n    }}\n  }}\n}}\n";
 }

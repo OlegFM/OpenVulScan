@@ -27,6 +27,17 @@ internal static class GateSolutionFixture
         "    }\n" +
         "}\n";
 
+    /// <summary>A member with a V3001 finding on its third line.</summary>
+    public const string BugMember = "    public void Fresh(int b)\n    {\n        if (b == b) { }\n    }\n";
+
+    /// <summary>A human's member: a V3001 finding on its fourth line, suppressed by the line above it.</summary>
+    public const string SuppressedMember =
+        "    public void Checked(int b)\n" +
+        "    {\n" +
+        "        // ovs:disable-next-line V3001\n" +
+        "        if (b == b) { }\n" +
+        "    }\n";
+
     public const string ProgramSource = "System.Console.WriteLine(new Lib.Calc().Add(1, 2));\n";
 
     public const string LibProject =
@@ -72,22 +83,7 @@ internal static class GateSolutionFixture
                 + string.Join(", ", rules.Select(r => "\"" + r + "\"")) + "] } }\n");
 
             await ProjectRestore.RunAsync(temp.Root, "App.slnx").ConfigureAwait(false);
-
-            // Explicit rules: the config's gate rules may be deliberately invalid in a test.
-            using var output = new StringWriter();
-            using var error = new StringWriter();
-            var exit = await BaselineCommandHandler.ExecuteAsync(
-                new BaselineOptions(BaselineOperation.Create, null, null, ["V3001"], [], temp.Root),
-                output,
-                error,
-                CancellationToken.None).ConfigureAwait(false);
-            var rows = (await File.ReadAllLinesAsync(Path.Combine(temp.Root, ".openvulscan", "baseline.tsv")).ConfigureAwait(false))
-                .Count(line => line.Length > 0 && !line.StartsWith('#'));
-            if (exit != 0 || rows != 1)
-            {
-                throw new InvalidOperationException($"baseline create: exit {exit}, {rows} rows: {output}{error}");
-            }
-
+            await CreateBaselineAsync(temp, expectedRows: 1).ConfigureAwait(false);
             await temp.CommitAllAsync("init").ConfigureAwait(false);
             return temp;
         }
@@ -96,6 +92,34 @@ internal static class GateSolutionFixture
             temp.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// <c>ovs baseline create --rules V3001</c> on the working tree (explicit rules: the config's gate rules may be
+    /// deliberately invalid in a test); throws unless it succeeds with <paramref name="expectedRows"/> rows.
+    /// </summary>
+    public static async Task CreateBaselineAsync(TempGitRepo temp, int expectedRows)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var exit = await BaselineCommandHandler.ExecuteAsync(
+            new BaselineOptions(BaselineOperation.Create, null, null, ["V3001"], [], temp.Root),
+            output,
+            error,
+            CancellationToken.None).ConfigureAwait(false);
+        var rows = (await File.ReadAllLinesAsync(Path.Combine(temp.Root, ".openvulscan", "baseline.tsv")).ConfigureAwait(false))
+            .Count(line => line.Length > 0 && !line.StartsWith('#'));
+        if (exit != 0 || rows != expectedRows)
+        {
+            throw new InvalidOperationException($"baseline create: exit {exit}, {rows} rows: {output}{error}");
+        }
+    }
+
+    /// <summary>A human's commit of everything: <c>git commit --no-verify</c> (spec 6.7).</summary>
+    public static async Task HumanCommitAsync(TempGitRepo temp, string message)
+    {
+        await temp.GitAsync("add", "-A").ConfigureAwait(false);
+        await temp.GitAsync("commit", "-q", "--no-verify", "-m", message).ConfigureAwait(false);
     }
 
     /// <summary>

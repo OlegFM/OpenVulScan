@@ -19,11 +19,19 @@ internal static class BaselineFile
 {
     public const string HeaderV2 = "# OpenVulScan baseline v2";
 
+    private const char ByteOrderMark = (char)0xFEFF;
+
     private const string VersionPrefix = "# OpenVulScan baseline v";
 
     public static BaselineDocument Parse(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+
+        // A decoded staged blob can still carry a BOM; without this a v2 header is misread as v1.
+        if (text.Length > 0 && text[0] == ByteOrderMark)
+        {
+            text = text[1..];
+        }
 
         var version = 1;
         var headerSeen = false;
@@ -195,7 +203,17 @@ internal static class BaselineFile
             && !normalised.Split('/').Contains("..");
     }
 
-    private static BaselineEntry? ParseRow(string line)
+    /// <summary>
+    /// True when the path is gone. A path that escapes the base is never probed (UNC paths would open an
+    /// SMB connection) and counts as existing, so it can never become an orphan match.
+    /// </summary>
+    public static bool BaselinePathExists(string pathBase, string repoRelativePath)
+    {
+        var full = RepoPaths.ToFullPath(pathBase, repoRelativePath);
+        return RepoPaths.ToRepoRelative(pathBase, full) is null || File.Exists(full);
+    }
+
+    internal static BaselineEntry? ParseRow(string line)
     {
         var parts = line.Split('\t');
         if (parts.Length < 4

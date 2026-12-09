@@ -207,7 +207,13 @@ public class BaselineSuppressionTests
         try
         {
             // Create baseline
-            var createResult = await BaselineCommandHandler.CreateAsync(projectPath, baselinePath, CancellationToken.None);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            var createResult = await BaselineCommandHandler.ExecuteAsync(
+                new BaselineOptions(BaselineOperation.Create, projectPath, baselinePath, [], [], tempDir),
+                output,
+                error,
+                CancellationToken.None);
             Assert.Equal(0, createResult);
 
             // Verify baseline has the diagnostic

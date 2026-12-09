@@ -169,6 +169,22 @@ internal static class BaselineMatcher
     {
         var dc = Math.Abs((long)candidate.Line - finding.Line);
         var dk = Math.Abs((long)current.Line - finding.Line);
-        return dc < dk || (dc == dk && candidate.Line < current.Line);
+        if (dc != dk)
+        {
+            return dc < dk;
+        }
+
+        // Final tie-breaks make the pick independent of the order the entries arrive in.
+        if (candidate.Line != current.Line)
+        {
+            return candidate.Line < current.Line;
+        }
+
+        if (candidate.Column != current.Column)
+        {
+            return candidate.Column < current.Column;
+        }
+
+        return string.CompareOrdinal(candidate.Fingerprint, current.Fingerprint) < 0;
     }
 }

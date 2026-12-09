@@ -5,6 +5,22 @@ namespace OpenVulScan.Tests;
 [Collection(MsBuildCollection.Name)]
 public class BaselineRepoRelativeTests
 {
+    private static async Task<int> RunAsync(
+        BaselineOperation operation,
+        string workingDirectory,
+        string path,
+        string baselinePath,
+        string[] rules)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        return await BaselineCommandHandler.ExecuteAsync(
+            new BaselineOptions(operation, path, baselinePath, rules, [], workingDirectory),
+            output,
+            error,
+            CancellationToken.None).ConfigureAwait(false);
+    }
+
     [Fact]
     public async Task BaselineCreateWritesRepoRelativePathAndAnalysisHonoursIt()
     {
@@ -25,7 +41,7 @@ public class BaselineRepoRelativeTests
 
         try
         {
-            Assert.Equal(0, await BaselineCommandHandler.CreateAsync(projectPath, baselinePath, CancellationToken.None));
+            Assert.Equal(0, await RunAsync(BaselineOperation.Create, repo, projectPath, baselinePath, []));
 
             var entries = BaselineFile.Read(baselinePath).Entries;
             Assert.NotEmpty(entries);
@@ -65,7 +81,7 @@ public class BaselineRepoRelativeTests
 
         try
         {
-            Assert.Equal(0, await BaselineCommandHandler.UpdateAsync(projectPath, baselinePath, CancellationToken.None));
+            Assert.Equal(0, await RunAsync(BaselineOperation.Update, repo, projectPath, baselinePath, ["V3001"]));
 
             var document = BaselineFile.Read(baselinePath);
             Assert.Equal(2, document.Version);

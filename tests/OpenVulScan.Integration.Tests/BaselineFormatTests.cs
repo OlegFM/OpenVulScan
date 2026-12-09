@@ -89,15 +89,26 @@ public class BaselineFormatTests
     }
 
     [Fact]
+    public void ParseStripsLeadingByteOrderMarkSoV2HeaderIsRecognised()
+    {
+        var text = new string((char)0xFEFF, 1) + BaselineFile.HeaderV2 + "\nV3001\tsrc/a.cs\t1\t1\tAAAAAAAA\n";
+
+        var document = BaselineFile.Parse(text);
+
+        Assert.Equal(2, document.Version);
+        Assert.Single(document.Entries);
+    }
+
+    [Fact]
     public void BaselinePathExistsNeverProbesPathsOutsideTheBase()
     {
         var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
         Directory.CreateDirectory(root);
         try
         {
-            Assert.True(AnalysisRunner.BaselinePathExists(root, "../outside.cs"));
-            Assert.True(AnalysisRunner.BaselinePathExists(root, "//host/share/a.cs"));
-            Assert.False(AnalysisRunner.BaselinePathExists(root, "missing.cs"));
+            Assert.True(BaselineFile.BaselinePathExists(root, "../outside.cs"));
+            Assert.True(BaselineFile.BaselinePathExists(root, "//host/share/a.cs"));
+            Assert.False(BaselineFile.BaselinePathExists(root, "missing.cs"));
         }
         finally
         {

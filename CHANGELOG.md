@@ -37,9 +37,22 @@ All notable changes to this project are documented in this file. The format is b
 - **ResourceOwnershipLattice** — a three-element chain lattice (`Untracked ⊏ Disposed ⊏ Open`) with
   the leak-dangerous `Open` state as top (⊤), so a partial dispose survives control-flow joins and
   can be reported.
+- **`baseline prune`** — removes stale baseline entries (findings that were fixed) of the analysed
+  rules and rewrites only entries that follow a renamed file to the finding's new path, line and
+  column. Every other row stays byte-identical, so parallel branches still merge. It never adds
+  entries; this is the one baseline command an agent may run after fixing findings.
+- **Baseline `--rules` / `--tags` and config defaults** — `baseline create|update|prune|diff [path]`
+  accept `--rules` and `--tags` (comma-separated) like `analyze`. Without a path they read
+  `solution`, `baseline` and `gate.rules` from `.openvulscan.json` (the baseline defaults to
+  `.openvulscan/baseline.tsv`, relative to the repository root); `exclude` globs apply too.
+  `update` requires `--rules` or `--tags` and appends only new findings of those rules.
+  `baseline diff` prints `+ RULE path:line:col` for new findings and `- RULE path:line` for stale
+  entries and exits 1 when any finding is new.
 
 ### Changed
 
+- **`baseline create --output` renamed `--baseline`** — all baseline commands now share
+  `--baseline <file>`; the default comes from `.openvulscan.json`.
 - **Baseline v2** — the baseline file now starts with `# OpenVulScan baseline v2`, stores paths
   relative to the git top level with `/`, is sorted ordinally, uses LF line endings, UTF-8 without a
   BOM and carries no timestamp, so it merges cleanly. Legacy files are still read; their paths are
@@ -51,6 +64,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **Baseline commands fail safe** — any analysis fail (a missing reference, a rule that failed to
+  start) makes `baseline create|update|prune|diff` exit 2 and leave the file untouched. Baseline
+  paths must be repo-relative: rooted or `..` rows are rejected in v2 files and dropped in legacy
+  files, and findings outside the repository are not written (their number is reported).
+  A leading BOM in a baseline file is ignored, and ties between equally distant entries are broken
+  by column and fingerprint so results do not depend on row order.
 - **Repo-relative include/exclude globs** — `--include` / `--exclude` patterns are matched against
   the path relative to the repository root (the nearest ancestor with `.git`, else the solution
   directory), so `src/**` and `**/*.g.cs` now work. `*` stays inside one path segment, `**` spans

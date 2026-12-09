@@ -95,4 +95,29 @@ public class BaselineMatcherTests
         Assert.Single(result.NewFindings);
         Assert.Single(result.StaleEntries);
     }
+
+    [Fact]
+    public void EqualDistanceTiesBreakByColumnThenFingerprintRegardlessOfEntryOrder()
+    {
+        var a = new BaselineEntry("V3001", "a.cs", 5, 2, "AAAAAAAA");
+        var b = new BaselineEntry("V3001", "a.cs", 5, 9, "AAAAAAAA");
+        var c = new BaselineEntry("V3001", "a.cs", 5, 9, "aaaaaaaa");
+        var finding = F("a.cs", 5);
+
+        foreach (var entries in new[] { new[] { a, b, c }, [c, b, a], [b, a, c], [c, a, b] })
+        {
+            var result = BaselineMatcher.Match([finding], entries, s_exists);
+
+            Assert.Same(a, Assert.Single(result.Matched).Entry);
+            Assert.Equal([b, c], result.StaleEntries.OrderBy(e => e.Fingerprint, StringComparer.Ordinal).ToList());
+        }
+
+        foreach (var entries in new[] { new[] { b, c }, [c, b] })
+        {
+            var result = BaselineMatcher.Match([finding], entries, s_exists);
+
+            Assert.Same(b, Assert.Single(result.Matched).Entry);
+            Assert.Same(c, Assert.Single(result.StaleEntries));
+        }
+    }
 }

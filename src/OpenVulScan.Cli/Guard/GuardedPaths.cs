@@ -2,13 +2,14 @@ using System.IO.Enumeration;
 
 namespace OpenVulScan;
 
-/// <summary>Which paths a shell command or an edit must not touch: the gate's own configuration, pins, baseline and hooks.</summary>
+/// <summary>
+/// Which paths a shell command or an edit must not touch: the gate's own configuration, pins, baseline and hooks.
+/// This is a deny-list, so every comparison ignores case on every OS (macOS and Windows file systems do; over-matching
+/// on Linux is the safe side).
+/// </summary>
 internal static class GuardedPaths
 {
-    private static readonly bool s_ignoreCase = OperatingSystem.IsWindows();
-
-    private static readonly StringComparison s_comparison =
-        s_ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    private const StringComparison Comparison = StringComparison.OrdinalIgnoreCase;
 
     /// <summary>
     /// Full path of <paramref name="token"/> (quotes stripped, <c>\</c> read as <c>/</c>) against <paramref name="cwd"/>,
@@ -37,7 +38,7 @@ internal static class GuardedPaths
 
     /// <summary>
     /// True for a protected file, the baseline, anything under the hooks directory, <c>.git/</c> or <c>.husky/</c>, a
-    /// <c>.../hooks/pre-commit</c> file, or a glob that could match one of them.
+    /// <c>.../hooks/pre-commit</c> file, a glob that could match one of them, or a symlink whose final target is one.
     /// </summary>
     public static bool IsGuarded(string fullPath, GuardContext context)
     {
@@ -45,9 +46,18 @@ internal static class GuardedPaths
         ArgumentNullException.ThrowIfNull(context);
 
         var path = Normalize(fullPath);
-        return path.AsSpan().IndexOfAny("*?[") >= 0
-            ? IsGlobGuarded(path, context)
-            : IsLiteralGuarded(path, context);
+        if (path.AsSpan().IndexOfAny("*?[") >= 0)
+        {
+            return IsGlobGuarded(path, context);
+        }
+
+        if (IsLiteralGuarded(path, context))
+        {
+            return true;
+        }
+
+        var target = LinkTarget(fullPath);
+        return target is not null && IsLiteralGuarded(Normalize(target), context);
     }
 
     private static bool IsLiteralGuarded(string path, GuardContext context)
@@ -57,28 +67,32 @@ internal static class GuardedPaths
             return true;
         }
 
-        if (path.EndsWith("/hooks/pre-commit", s_comparison))
+        if (path.EndsWith("/hooks/pre-commit", Comparison))
         {
             return true;
         }
 
         var hooks = Normalize(context.HooksDirectory);
-        if (string.Equals(path, hooks, s_comparison) || path.StartsWith(hooks + "/", s_comparison))
+        if (string.Equals(path, hooks, Comparison) || path.StartsWith(hooks + "/", Comparison))
         {
             return true;
         }
 
-        var baselineDirectory = Normalize(Path.GetDirectoryName(RepoPaths.ToFullPath(context.RepoRoot, context.BaselinePath)) ?? string.Empty);
-        if (string.Equals(path, baselineDirectory, s_comparison) && !string.Equals(path, Normalize(context.RepoRoot), s_comparison))
+        var root = Normalize(context.RepoRoot);
+        var baseline = BaselineFullPath(context);
+        var baselineDirectory = baseline[..baseline.LastIndexOf('/')];
+        if (string.Equals(path, baselineDirectory, Comparison) && !string.Equals(path, root, Comparison))
         {
             return true;
         }
 
-        var relative = RepoPaths.ToRepoRelative(context.RepoRoot, path);
+        var relative = RelativeTo(root, path);
         return relative is not null
             && (GateFileKinds.IsProtected(relative) || GateFileKinds.IsBaseline(relative, context.BaselinePath));
     }
 
+    // A glob is guarded when its directory is, or when its name pattern matches a protected file, the baseline or an
+    // existing NuGet.config in that directory (so "rm bin/*" and "rm /tmp/x/*" stay allowed).
     private static bool IsGlobGuarded(string pattern, GuardContext context)
     {
         var slash = pattern.LastIndexOf('/');
@@ -91,15 +105,20 @@ internal static class GuardedPaths
         }
 
         var candidates = GateFileKinds.ProtectedFiles
-            .Append(context.BaselinePath)
             .Select(relative => Normalize(RepoPaths.ToFullPath(context.RepoRoot, relative)))
-            .Append(directory + "/" + GateFileKinds.NuGetConfigName);
+            .Append(BaselineFullPath(context));
+
+        var inRepo = RelativeTo(Normalize(context.RepoRoot), directory + "/x") is not null;
+        if (inRepo && File.Exists(Path.Combine(directory, GateFileKinds.NuGetConfigName)))
+        {
+            candidates = candidates.Append(directory + "/" + GateFileKinds.NuGetConfigName);
+        }
 
         foreach (var candidate in candidates)
         {
             var candidateSlash = candidate.LastIndexOf('/');
-            if (string.Equals(candidate[..candidateSlash], directory, s_comparison)
-                && FileSystemName.MatchesSimpleExpression(namePattern, candidate.AsSpan(candidateSlash + 1), s_ignoreCase))
+            if (string.Equals(candidate[..candidateSlash], directory, Comparison)
+                && FileSystemName.MatchesSimpleExpression(namePattern, candidate.AsSpan(candidateSlash + 1), ignoreCase: true))
             {
                 return true;
             }
@@ -108,7 +127,29 @@ internal static class GuardedPaths
         return false;
     }
 
-    private static bool IsSegment(string segment, string name) => string.Equals(segment, name, s_comparison);
+    private static string BaselineFullPath(GuardContext context) =>
+        Normalize(RepoPaths.ToFullPath(context.RepoRoot, context.BaselinePath));
+
+    // Case-insensitive on every OS, unlike RepoPaths.ToRepoRelative.
+    private static string? RelativeTo(string root, string path) =>
+        path.StartsWith(root + "/", Comparison) ? path[(root.Length + 1)..] : null;
+
+    // Final target of an existing symlink (file or directory); null when there is none or it cannot be read.
+    private static string? LinkTarget(string path)
+    {
+        try
+        {
+            var target = File.ResolveLinkTarget(path, returnFinalTarget: true)
+                ?? Directory.ResolveLinkTarget(path, returnFinalTarget: true);
+            return target?.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsSegment(string segment, string name) => string.Equals(segment, name, Comparison);
 
     private static string Normalize(string path)
     {

@@ -1,23 +1,28 @@
+using System.Buffers;
 using System.Text;
 
 namespace OpenVulScan;
 
 /// <summary>
 /// Splits a shell command line (bash, PowerShell or cmd flavoured) into simple commands of words. It is a
-/// deliberately small scanner, not a shell: it understands quotes, a few backslash escapes, command separators and
-/// <c>&gt;</c> / <c>&gt;&gt;</c> redirections, and it expands the string argument of <c>bash -c</c>, <c>pwsh -Command</c>
-/// and <c>cmd /c</c>. A quoted <c>&gt;</c> word is indistinguishable from a redirection (a harmless over-approximation).
+/// deliberately small scanner, not a shell: quotes, a few backslash escapes, command separators, redirections
+/// (<c>&gt; &gt;&gt; &gt;| &amp;&gt; &gt;&amp;file</c>), heredocs (bodies are data and skipped), command substitution
+/// (<c>$(...)</c> and backticks become commands of their own), and the string argument of <c>bash -c</c>,
+/// <c>pwsh -Command</c>, <c>cmd /c</c> and <c>eval</c>. <c>x | xargs y</c> also yields <c>y</c> with the words of <c>x</c>.
+/// A quoted <c>&gt;</c> word is indistinguishable from a redirection (a harmless over-approximation).
 /// </summary>
 internal static class ShellTokenizer
 {
     private const int MaxNesting = 4;
 
-    private static readonly System.Buffers.SearchValues<char> s_nameChars =
-        System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+    private static readonly SearchValues<char> s_nameChars =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+
+    private static readonly SearchValues<char> s_wordEnd = SearchValues.Create(" \t\r\n;|&<>()");
 
     private static readonly HashSet<string> s_wrappers = new(StringComparer.OrdinalIgnoreCase)
     {
-        "env", "command", "exec", "time", "nohup", "sudo", "builtin",
+        "env", "command", "exec", "time", "nohup", "sudo", "builtin", "eval", "xargs", "nice", "timeout", "stdbuf",
     };
 
     private static readonly HashSet<string> s_posixShells = new(StringComparer.OrdinalIgnoreCase) { "sh", "bash", "zsh", "dash" };
@@ -27,7 +32,7 @@ internal static class ShellTokenizer
     {
         ArgumentNullException.ThrowIfNull(commandLine);
         var commands = new List<IReadOnlyList<string>>();
-        Split(commandLine, commands, 0);
+        new Scanner(commandLine, commands, 0).ScanCommands(untilCloseParen: false);
         return commands;
     }
 
@@ -53,8 +58,8 @@ internal static class ShellTokenizer
     }
 
     /// <summary>
-    /// Index of the program word: leading <c>NAME=value</c> assignments and wrappers (<c>env</c>, <c>sudo</c>, ...) with
-    /// their options are skipped. Returns <c>words.Count</c> when there is no program.
+    /// Index of the program word: leading <c>NAME=value</c> assignments and wrappers (<c>env</c>, <c>sudo</c>,
+    /// <c>timeout 60</c>, ...) with their options are skipped. Returns <c>words.Count</c> when there is no program.
     /// </summary>
     public static int FindProgram(IReadOnlyList<string> words)
     {
@@ -62,17 +67,14 @@ internal static class ShellTokenizer
         var i = 0;
         while (i < words.Count)
         {
+            var name = ProgramName(words[i]);
             if (IsAssignment(words[i]))
             {
                 i++;
             }
-            else if (s_wrappers.Contains(ProgramName(words[i])))
+            else if (s_wrappers.Contains(name))
             {
-                i++;
-                while (i < words.Count && words[i].StartsWith('-'))
-                {
-                    i++;
-                }
+                i = SkipWrapperArguments(words, i + 1, name);
             }
             else
             {
@@ -83,180 +85,71 @@ internal static class ShellTokenizer
         return i;
     }
 
-    private static void Split(string text, List<IReadOnlyList<string>> commands, int depth)
+    // Options (with a numeric value after a one-letter option) and, for timeout, the duration.
+    private static int SkipWrapperArguments(IReadOnlyList<string> words, int index, string wrapper)
     {
-        var words = new List<string>();
-        var word = new StringBuilder();
-        var inWord = false;
-
-        void FlushWord()
+        var i = index;
+        while (i < words.Count && words[i].StartsWith('-'))
         {
-            if (inWord)
-            {
-                words.Add(word.ToString());
-                word.Clear();
-                inWord = false;
-            }
-        }
-
-        void EndCommand()
-        {
-            FlushWord();
-            if (words.Count == 0)
-            {
-                return;
-            }
-
-            var command = words.ToArray();
-            words.Clear();
-            commands.Add(command);
-            if (depth < MaxNesting)
-            {
-                ExpandNested(command, commands, depth + 1);
-            }
-        }
-
-        for (var i = 0; i < text.Length; i++)
-        {
-            var c = text[i];
-            switch (c)
-            {
-                case '\'':
-                    inWord = true;
-                    var close = text.IndexOf('\'', i + 1);
-                    var end = close < 0 ? text.Length : close;
-                    word.Append(text, i + 1, end - i - 1);
-                    i = end;
-                    break;
-                case '"':
-                    inWord = true;
-                    i = ReadDoubleQuoted(text, i + 1, word);
-                    break;
-                case '\\':
-                    i = ReadBackslash(text, i, word, ref inWord);
-                    break;
-                case ' ' or '\t' or '\r':
-                    FlushWord();
-                    break;
-                case '\n' or ';' or '|' or '&' or '(' or ')':
-                    EndCommand();
-                    break;
-                case '>':
-                    // "2>" is a file-descriptor prefix, not a word.
-                    if (inWord && word.ToString().All(char.IsAsciiDigit))
-                    {
-                        word.Clear();
-                        inWord = false;
-                    }
-
-                    FlushWord();
-                    var append = i + 1 < text.Length && text[i + 1] == '>';
-                    i += append ? 1 : 0;
-                    if (i + 1 < text.Length && text[i + 1] == '&')
-                    {
-                        // "2>&1": a descriptor duplication, no file involved.
-                        i++;
-                        while (i + 1 < text.Length && (char.IsAsciiDigit(text[i + 1]) || text[i + 1] == '-'))
-                        {
-                            i++;
-                        }
-
-                        break;
-                    }
-
-                    words.Add(append ? ">>" : ">");
-                    break;
-                default:
-                    word.Append(c);
-                    inWord = true;
-                    break;
-            }
-        }
-
-        EndCommand();
-    }
-
-    private static int ReadDoubleQuoted(string text, int start, StringBuilder word)
-    {
-        var i = start;
-        for (; i < text.Length && text[i] != '"'; i++)
-        {
-            if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] is '"' or '\\')
+            var option = words[i++];
+            if (option.Length == 2 && i < words.Count && (char.IsAsciiDigit(words[i][0]) || words[i] == "{}"))
             {
                 i++;
             }
+        }
 
-            word.Append(text[i]);
+        if (string.Equals(wrapper, "timeout", StringComparison.OrdinalIgnoreCase) && i < words.Count && char.IsAsciiDigit(words[i][0]))
+        {
+            i++;
         }
 
         return i;
     }
 
-    // Outside quotes a backslash escapes only characters that matter to the scanner; before anything else it is a
-    // path separator (Windows paths such as ..\global.json must survive).
-    private static int ReadBackslash(string text, int index, StringBuilder word, ref bool inWord)
-    {
-        if (index + 1 >= text.Length)
-        {
-            word.Append('\\');
-            inWord = true;
-            return index;
-        }
-
-        var next = text[index + 1];
-        if (next == '\n')
-        {
-            return index + 1;
-        }
-
-        if (next == '\r' && index + 2 < text.Length && text[index + 2] == '\n')
-        {
-            return index + 2;
-        }
-
-        if (" \t'\"\\;&|<>()$".Contains(next, StringComparison.Ordinal))
-        {
-            word.Append(next);
-            inWord = true;
-            return index + 1;
-        }
-
-        word.Append('\\');
-        inWord = true;
-        return index;
-    }
-
     private static void ExpandNested(string[] command, List<IReadOnlyList<string>> commands, int depth)
     {
-        var program = FindProgram(command);
-        if (program >= command.Length)
+        string? nested = null;
+        var first = Array.FindIndex(command, w => !IsAssignment(w));
+        if (first >= 0 && string.Equals(ProgramName(command[first]), "eval", StringComparison.OrdinalIgnoreCase))
         {
-            return;
+            nested = JoinRest(command, first + 1);
         }
 
-        var name = ProgramName(command[program]);
-        string? nested = null;
-        if (s_posixShells.Contains(name))
+        var program = FindProgram(command);
+        if (nested is null && program < command.Length)
         {
-            // "-c", "-lc", "-ic": a short-option cluster containing 'c'; the next word is the script.
-            var flag = Array.FindIndex(command, program + 1, w => w.Length > 1 && w[0] == '-' && w[1] != '-' && w.Contains('c', StringComparison.Ordinal));
-            nested = flag >= 0 && flag + 1 < command.Length ? command[flag + 1] : null;
-        }
-        else if (s_powerShells.Contains(name))
-        {
-            var flag = Array.FindIndex(command, program + 1, w => w.Equals("-c", StringComparison.OrdinalIgnoreCase) || w.Equals("-command", StringComparison.OrdinalIgnoreCase));
-            nested = flag >= 0 ? JoinRest(command, flag + 1) : null;
-        }
-        else if (string.Equals(name, "cmd", StringComparison.OrdinalIgnoreCase))
-        {
-            var flag = Array.FindIndex(command, program + 1, w => w.Equals("/c", StringComparison.OrdinalIgnoreCase) || w.Equals("/k", StringComparison.OrdinalIgnoreCase));
-            nested = flag >= 0 ? JoinRest(command, flag + 1) : null;
+            nested = NestedScript(command, program);
         }
 
         if (!string.IsNullOrWhiteSpace(nested))
         {
-            Split(nested, commands, depth);
+            new Scanner(nested, commands, depth).ScanCommands(untilCloseParen: false);
         }
+    }
+
+    private static string? NestedScript(string[] command, int program)
+    {
+        var name = ProgramName(command[program]);
+        if (s_posixShells.Contains(name))
+        {
+            // "-c", "-lc", "-ic": a short-option cluster containing 'c'; the next word is the script.
+            var flag = Array.FindIndex(command, program + 1, w => w.Length > 1 && w[0] == '-' && w[1] != '-' && w.Contains('c', StringComparison.Ordinal));
+            return flag >= 0 && flag + 1 < command.Length ? command[flag + 1] : null;
+        }
+
+        if (s_powerShells.Contains(name))
+        {
+            var flag = Array.FindIndex(command, program + 1, w => w.Equals("-c", StringComparison.OrdinalIgnoreCase) || w.Equals("-command", StringComparison.OrdinalIgnoreCase));
+            return flag >= 0 ? JoinRest(command, flag + 1) : null;
+        }
+
+        if (string.Equals(name, "cmd", StringComparison.OrdinalIgnoreCase))
+        {
+            var flag = Array.FindIndex(command, program + 1, w => w.Equals("/c", StringComparison.OrdinalIgnoreCase) || w.Equals("/k", StringComparison.OrdinalIgnoreCase));
+            return flag >= 0 ? JoinRest(command, flag + 1) : null;
+        }
+
+        return null;
     }
 
     // A single word is already the script ("pwsh -Command 'git ...'"); several words are an unquoted command tail.
@@ -264,4 +157,341 @@ internal static class ShellTokenizer
         command.Length - start == 1
             ? command[start]
             : string.Join(' ', command.Skip(start).Select(w => w.Any(char.IsWhiteSpace) ? $"\"{w}\"" : w));
+
+    /// <summary>One pass over the text; nested scanners share the output list and continue at their own position.</summary>
+    private sealed class Scanner(string text, List<IReadOnlyList<string>> commands, int depth)
+    {
+        private readonly List<string> _words = [];
+        private readonly StringBuilder _word = new();
+        private readonly List<(string Delimiter, bool StripTabs)> _heredocs = [];
+        private bool _inWord;
+        private string[]? _pipeSource;
+
+        public int Position { get; private set; }
+
+        public void ScanCommands(bool untilCloseParen)
+        {
+            var parens = 0;
+            while (Position < text.Length)
+            {
+                var c = text[Position];
+                switch (c)
+                {
+                    case '\'':
+                        ReadSingleQuoted();
+                        break;
+                    case '"':
+                        _inWord = true;
+                        Position++;
+                        ReadDoubleQuoted();
+                        break;
+                    case '\\':
+                        ReadBackslash();
+                        break;
+                    case ' ' or '\t' or '\r':
+                        FlushWord();
+                        Position++;
+                        break;
+                    case '\n':
+                        EndCommand(pipeNext: false);
+                        Position++;
+                        SkipHeredocBodies();
+                        break;
+                    case ';':
+                        EndCommand(pipeNext: false);
+                        Position++;
+                        break;
+                    case '|':
+                        var doublePipe = Peek(1) == '|';
+                        Position += doublePipe ? 2 : 1;
+                        EndCommand(pipeNext: !doublePipe);
+                        break;
+                    case '&' when Peek(1) == '>':
+                        Position++;
+                        ReadRedirect();
+                        break;
+                    case '&':
+                        EndCommand(pipeNext: false);
+                        Position++;
+                        break;
+                    case '(':
+                        EndCommand(pipeNext: false);
+                        Position++;
+                        parens++;
+                        break;
+                    case ')':
+                        EndCommand(pipeNext: false);
+                        Position++;
+                        if (parens > 0)
+                        {
+                            parens--;
+                        }
+                        else if (untilCloseParen)
+                        {
+                            return;
+                        }
+
+                        break;
+                    case '$' when Peek(1) == '(':
+                        ReadSubstitution();
+                        break;
+                    case '`':
+                        ReadBackticks();
+                        break;
+                    case '<' when Peek(1) == '<' && Peek(2) != '<':
+                        ReadHeredocStart();
+                        break;
+                    case '>':
+                        ReadRedirect();
+                        break;
+                    default:
+                        _word.Append(c);
+                        _inWord = true;
+                        Position++;
+                        break;
+                }
+            }
+
+            EndCommand(pipeNext: false);
+        }
+
+        private char Peek(int offset) => Position + offset < text.Length ? text[Position + offset] : '\0';
+
+        private void FlushWord()
+        {
+            if (_inWord)
+            {
+                _words.Add(_word.ToString());
+                _word.Clear();
+                _inWord = false;
+            }
+        }
+
+        private void EndCommand(bool pipeNext)
+        {
+            FlushWord();
+            if (_words.Count == 0)
+            {
+                return;
+            }
+
+            var command = _words.ToArray();
+            _words.Clear();
+            var source = _pipeSource;
+            _pipeSource = pipeNext ? command : null;
+            commands.Add(command);
+            if (depth < MaxNesting)
+            {
+                ExpandNested(command, commands, depth + 1);
+            }
+
+            if (source is not null)
+            {
+                AddXargsCommand(command, source);
+            }
+        }
+
+        // "x a b | xargs rm": rm runs on the words x produced, so check "rm a b" as well.
+        private void AddXargsCommand(string[] command, string[] source)
+        {
+            if (!string.Equals(ProgramName(command[0]), "xargs", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var program = FindProgram(command);
+            if (program < command.Length)
+            {
+                commands.Add([.. command.Skip(program), .. source.Skip(FindProgram(source) + 1)]);
+            }
+        }
+
+        private void ReadSingleQuoted()
+        {
+            _inWord = true;
+            var close = text.IndexOf('\'', Position + 1);
+            var end = close < 0 ? text.Length : close;
+            _word.Append(text, Position + 1, end - Position - 1);
+            Position = Math.Min(end + 1, text.Length);
+        }
+
+        // Position is just after the opening quote; leaves it after the closing one.
+        private void ReadDoubleQuoted()
+        {
+            while (Position < text.Length)
+            {
+                var c = text[Position];
+                if (c == '"')
+                {
+                    Position++;
+                    return;
+                }
+
+                if (c == '\\' && Peek(1) is '"' or '\\' or '$' or '`')
+                {
+                    _word.Append(text[Position + 1]);
+                    Position += 2;
+                }
+                else if (c == '$' && Peek(1) == '(')
+                {
+                    ReadSubstitution();
+                }
+                else if (c == '`')
+                {
+                    ReadBackticks();
+                }
+                else
+                {
+                    _word.Append(c);
+                    Position++;
+                }
+            }
+        }
+
+        private void ReadSubstitution()
+        {
+            var nested = new Scanner(text, commands, depth) { Position = Position + 2 };
+            nested.ScanCommands(untilCloseParen: true);
+            Position = nested.Position;
+            _inWord = true;
+        }
+
+        private void ReadBackticks()
+        {
+            var end = Position + 1;
+            var body = new StringBuilder();
+            for (; end < text.Length && text[end] != '`'; end++)
+            {
+                if (text[end] == '\\' && end + 1 < text.Length && text[end + 1] == '`')
+                {
+                    end++;
+                }
+
+                body.Append(text[end]);
+            }
+
+            new Scanner(body.ToString(), commands, depth).ScanCommands(untilCloseParen: false);
+            Position = Math.Min(end + 1, text.Length);
+            _inWord = true;
+        }
+
+        // Outside quotes a backslash escapes only characters that matter to the scanner; before anything else it is a
+        // path separator (Windows paths such as ..\global.json must survive).
+        private void ReadBackslash()
+        {
+            var next = Peek(1);
+            if (next == '\n')
+            {
+                Position += 2;
+            }
+            else if (next == '\r' && Peek(2) == '\n')
+            {
+                Position += 3;
+            }
+            else if (next != '\0' && " \t'\"\\;&|<>()$`".Contains(next, StringComparison.Ordinal))
+            {
+                _word.Append(next);
+                _inWord = true;
+                Position += 2;
+            }
+            else
+            {
+                _word.Append('\\');
+                _inWord = true;
+                Position++;
+            }
+        }
+
+        // Position is on '>' (or just after the '&' of "&>").
+        private void ReadRedirect()
+        {
+            // "2>" is a file-descriptor prefix, not a word.
+            if (_inWord && _word.Length > 0 && _word.ToString().All(char.IsAsciiDigit))
+            {
+                _word.Clear();
+                _inWord = false;
+            }
+
+            FlushWord();
+            Position++;
+            var append = Peek(0) == '>';
+            Position += append ? 1 : 0;
+            if (Peek(0) == '|')
+            {
+                Position++;
+            }
+            else if (Peek(0) == '&')
+            {
+                if (char.IsAsciiDigit(Peek(1)) || Peek(1) == '-')
+                {
+                    // "2>&1": a descriptor duplication, no file involved.
+                    Position++;
+                    while (char.IsAsciiDigit(Peek(0)) || Peek(0) == '-')
+                    {
+                        Position++;
+                    }
+
+                    return;
+                }
+
+                Position++;
+            }
+
+            _words.Add(append ? ">>" : ">");
+        }
+
+        // "<<WORD", "<<'WORD'", "<<\"WORD\"", "<<-WORD": remember the delimiter; the body starts at the next line.
+        private void ReadHeredocStart()
+        {
+            FlushWord();
+            Position += 2;
+            var stripTabs = Peek(0) == '-';
+            Position += stripTabs ? 1 : 0;
+            while (Peek(0) is ' ' or '\t')
+            {
+                Position++;
+            }
+
+            var delimiter = new StringBuilder();
+            while (Position < text.Length && !s_wordEnd.Contains(text[Position]))
+            {
+                if (text[Position] is '\'' or '"')
+                {
+                    var quote = text[Position++];
+                    while (Position < text.Length && text[Position] != quote)
+                    {
+                        delimiter.Append(text[Position++]);
+                    }
+                }
+                else if (text[Position] != '\\')
+                {
+                    delimiter.Append(text[Position]);
+                }
+
+                Position++;
+            }
+
+            _heredocs.Add((delimiter.ToString(), stripTabs));
+        }
+
+        private void SkipHeredocBodies()
+        {
+            foreach (var (delimiter, stripTabs) in _heredocs)
+            {
+                while (Position < text.Length)
+                {
+                    var lineEnd = text.IndexOf('\n', Position);
+                    var line = lineEnd < 0 ? text[Position..] : text[Position..lineEnd];
+                    Position = lineEnd < 0 ? text.Length : lineEnd + 1;
+                    line = line.TrimEnd('\r');
+                    if ((stripTabs ? line.TrimStart('\t') : line) == delimiter)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            _heredocs.Clear();
+        }
+    }
 }

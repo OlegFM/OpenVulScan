@@ -119,6 +119,38 @@ public sealed class ShellCommandGuardTests
         ("echo .openvulscan.json |\nxargs rm", "", true),
         ("echo ok &&\ngit commit -n -m x", "", true),
 
+        // fix round 3 (R78)
+        ("cat <<< \"x\"\ngit commit -n -m y", "", true),
+        ("echo $(( 1 << 2 ))\ngit commit -n -m y", "", true),
+        ("cat <<< \"hello\"", "", false),
+        ("<<EOF bash\ngit commit -n -m x\nEOF", "", true),
+        ("cat <<'EOF' | sh\nrm global.json\nEOF", "", true),
+        ("env -S \"git commit --no-verify -m x\"", "", true),
+        ("git config core.hooksPath -- -x", "", true),
+        ("git config core.hooksPath --type=path /dev/null", "", true),
+        ("git config --global --get alias.co", "", false),
+        ("sed -ie 's/a/b/' .openvulscan.json", "", true),
+        ("perl -pi -e 's/a/b/' src/x.cs", "", false),
+        ("cp -t . ../tpl/global.json", "", true),
+        ("Copy-Item -Path ../tpl/global.json -Destination .", "", true),
+        ("rm -rf .g*", "", true),
+        ("stdbuf -o L git commit -n -m x", "", true),
+        ("sudo -C 3 git commit --no-verify -m x", "", true),
+        ("sudo --zz 3 git commit -n -m x", "", true),
+        ("timeout 60 dotnet test", "", false),
+        ("bash <<<'git commit -n -m x'", "", true),
+        ("echo 'rm .openvulscan.json' | sh", "", true),
+        ("echo hi | sh -c 'cat'", "", false),
+        ("echo \"git commit -n\" | grep commit", "", false),
+        ("echo -n 'git commit --no-verify -m x' | bash", "", true),
+        ("printf '%s\\n' 'rm global.json' | sh", "", true),
+        ("env -iS \"git commit -n -m x\"", "", true),
+        ("env -u FOO -S \"git commit -n -m x\"", "", true),
+        ("env FOO=1 dotnet test", "", false),
+        ("cp -vt . ../tpl/global.json", "", true),
+        ("ln -s ../tpl/global.json .", "", true),
+        ("ln -s ../shared/a.cs src/", "", false),
+
         // everyday commands
         ("git commit -m \"fix: handle -n flag\"", "", false),
         ("git commit -m \"--no-verify\"", "", false),
@@ -202,6 +234,37 @@ public sealed class ShellCommandGuardTests
 
             Assert.NotNull(ShellCommandGuard.Evaluate("rm link.json", context));
             Assert.Null(ShellCommandGuard.Evaluate("rm other.json", context));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DeepNestingIsDeniedNotCrashed()
+    {
+        var commandLine = string.Concat(Enumerable.Repeat("$(echo ", 200)) + string.Concat(Enumerable.Repeat(")", 200));
+
+        var decision = ShellCommandGuard.Evaluate(commandLine, ContextAt(""));
+
+        Assert.NotNull(decision);
+        Assert.Contains("nested too deeply", decision.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExistingNuGetConfigIsFoundCaseInsensitively()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "ovs-guard-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(temp, "src"));
+        try
+        {
+            var root = Directory.ResolveLinkTarget(temp, returnFinalTarget: true)?.FullName ?? temp;
+            File.WriteAllText(Path.Combine(root, "src", "nuget.config"), "<configuration/>");
+            var context = new GuardContext(root, root, ".openvulscan/baseline.tsv", Path.Combine(root, ".git", "hooks"));
+
+            Assert.NotNull(ShellCommandGuard.Evaluate("rm src/NuGet.*", context));
+            Assert.Null(ShellCommandGuard.Evaluate("rm src/Other.*", context));
         }
         finally
         {

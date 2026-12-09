@@ -13,7 +13,7 @@ namespace OpenVulScan;
 /// </summary>
 internal static class ShellTokenizer
 {
-    private const int MaxNesting = 4;
+    private const int MaxNesting = 16;
 
     private static readonly SearchValues<char> s_nameChars =
         SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
@@ -30,6 +30,16 @@ internal static class ShellTokenizer
     private static readonly HashSet<string> s_scriptReaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "sh", "bash", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "eval", "source", ".",
+    };
+
+    private static readonly HashSet<string> s_stdinShells = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sh", "bash", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd",
+    };
+
+    private static readonly HashSet<string> s_payloadWriters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "echo", "write-output",
     };
 
     private static readonly HashSet<string> s_powerShells = new(StringComparer.OrdinalIgnoreCase) { "pwsh", "powershell" };
@@ -67,7 +77,11 @@ internal static class ShellTokenizer
     /// Index of the program word: leading <c>NAME=value</c> assignments and wrappers (<c>env</c>, <c>sudo</c>,
     /// <c>timeout 60</c>, ...) with their options are skipped. Returns <c>words.Count</c> when there is no program.
     /// </summary>
-    public static int FindProgram(IReadOnlyList<string> words)
+    public static int FindProgram(IReadOnlyList<string> words) => FindProgram(words, null);
+
+    // Where a wrapper has an option the tables do not know, it may or may not take a value: the word after the next
+    // word is then a second program candidate, collected in alternates (fail closed: the guard evaluates both).
+    private static int FindProgram(IReadOnlyList<string> words, List<int>? alternates)
     {
         ArgumentNullException.ThrowIfNull(words);
         var i = 0;
@@ -80,7 +94,7 @@ internal static class ShellTokenizer
             }
             else if (s_wrappers.Contains(name))
             {
-                i = SkipWrapperArguments(words, i + 1, name);
+                i = SkipWrapperArguments(words, i + 1, name, alternates);
             }
             else
             {
@@ -91,36 +105,72 @@ internal static class ShellTokenizer
         return i;
     }
 
-    // One-letter options of each wrapper that take the next word as their value; long options take it unless glued with '='.
-    private static readonly Dictionary<string, string> s_wrapperValueOptions = new(StringComparer.OrdinalIgnoreCase)
+    // Short options of a wrapper: letters that take a value (the rest of the cluster, or the next word when last) and
+    // letters that do not. Anything else is unknown.
+    private sealed record WrapperOptions(string ValueLetters, string FlagLetters);
+
+    private static readonly Dictionary<string, WrapperOptions> s_wrapperOptions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["sudo"] = "ughpCDRTU",
-        ["timeout"] = "sk",
-        ["nice"] = "n",
-        ["xargs"] = "nILPsEd",
-        ["env"] = "uCS",
+        ["sudo"] = new("ugrtCDhp", "AbEHiKklnPSsVveB"),
+        ["timeout"] = new("sk", "v"),
+        ["nice"] = new("n", string.Empty),
+        ["xargs"] = new("aInPdELs", "0oprtx"),
+        ["env"] = new("uCS", "i0v"),
+        ["stdbuf"] = new("ioe", string.Empty),
+        ["exec"] = new("a", "cl"),
+        ["time"] = new("fo", "pvaV"),
+        ["command"] = new(string.Empty, "pvV"),
+        ["nohup"] = new(string.Empty, string.Empty),
+        ["builtin"] = new(string.Empty, string.Empty),
+        ["eval"] = new(string.Empty, string.Empty),
     };
 
     private static readonly HashSet<string> s_longValueOptions = new(StringComparer.Ordinal)
     {
-        "--user", "--group", "--host", "--signal", "--kill-after", "--adjustment", "--unset", "--chdir",
+        "--user", "--group", "--host", "--signal", "--kill-after", "--adjustment", "--unset", "--chdir", "--role", "--type",
+        "--prompt", "--close-from", "--other-user", "--command-timeout", "--arg0", "--split-string",
+    };
+
+    private static readonly HashSet<string> s_longFlagOptions = new(StringComparer.Ordinal)
+    {
+        "--foreground", "--preserve-status", "--verbose", "--help", "--version", "--login", "--shell", "--preserve-env",
+        "--background", "--non-interactive", "--stdin", "--ignore-environment", "--null", "--no-run-if-empty",
+        "--open-tty", "--exit", "--portability", "--append",
     };
 
     // Options with their values and, for timeout, the duration.
-    private static int SkipWrapperArguments(IReadOnlyList<string> words, int index, string wrapper)
+    private static int SkipWrapperArguments(IReadOnlyList<string> words, int index, string wrapper, List<int>? alternates)
     {
-        var valueOptions = s_wrapperValueOptions.GetValueOrDefault(wrapper, string.Empty);
+        var options = s_wrapperOptions.GetValueOrDefault(wrapper) ?? new WrapperOptions(string.Empty, string.Empty);
+        var unknown = false;
         var i = index;
-        while (i < words.Count && words[i].StartsWith('-'))
+        while (i < words.Count && words[i].StartsWith('-') && words[i].Length > 1)
         {
             var option = words[i++];
-            var takesValue = option.Length == 2 && option[1] != '-'
-                ? valueOptions.Contains(option[1], StringComparison.Ordinal)
-                : s_longValueOptions.Contains(option);
-            if (takesValue && i < words.Count)
+            if (option.StartsWith("--", StringComparison.Ordinal))
             {
-                i++;
+                var takesValue = s_longValueOptions.Contains(option);
+                unknown |= !takesValue && !option.Contains('=', StringComparison.Ordinal) && !s_longFlagOptions.Contains(option);
+                i += takesValue && i < words.Count ? 1 : 0;
+                continue;
             }
+
+            // A cluster is read letter by letter; a value letter takes the rest of the cluster or the next word.
+            for (var k = 1; k < option.Length; k++)
+            {
+                if (options.ValueLetters.Contains(option[k], StringComparison.Ordinal))
+                {
+                    i += k == option.Length - 1 && i < words.Count ? 1 : 0;
+                    break;
+                }
+
+                unknown |= !options.FlagLetters.Contains(option[k], StringComparison.Ordinal);
+            }
+        }
+
+        if (unknown && i + 1 < words.Count)
+        {
+            alternates?.Add(i + 1);
         }
 
         if (string.Equals(wrapper, "timeout", StringComparison.OrdinalIgnoreCase) && i < words.Count && char.IsAsciiDigit(words[i][0]))
@@ -131,6 +181,126 @@ internal static class ShellTokenizer
         return i;
     }
 
+    private static bool IsScriptReader(string[] command)
+    {
+        var first = Array.FindIndex(command, w => !IsAssignment(w));
+        if (first >= 0 && string.Equals(ProgramName(command[first]), "eval", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var program = FindProgram(command);
+        return program < command.Length && s_scriptReaders.Contains(ProgramName(command[program]));
+    }
+
+    // A shell that reads its commands from stdin: no script operand and no -c / -Command / cmd /c.
+    private static bool IsStdinShell(string[] command)
+    {
+        var program = FindProgram(command);
+        if (program >= command.Length || !s_stdinShells.Contains(ProgramName(command[program])))
+        {
+            return false;
+        }
+
+        return !command.Skip(program + 1).Any(a =>
+            !a.StartsWith('-') && !a.StartsWith('/')
+            || a.Equals("-c", StringComparison.OrdinalIgnoreCase) || a.Equals("-command", StringComparison.OrdinalIgnoreCase)
+            || a.Equals("/c", StringComparison.OrdinalIgnoreCase) || a.Equals("/k", StringComparison.OrdinalIgnoreCase)
+            || (a.Length > 1 && a[0] == '-' && a[1] != '-' && a.Contains('c', StringComparison.Ordinal)));
+    }
+
+    // What a pipeline stage feeds a shell that reads stdin, as one command line. echo and Write-Output are read (echo's
+    // own leading -n/-e/-E are dropped, every later word stays); printf cannot be evaluated, so it fails closed.
+    private static string? StagePayload(string[] stage)
+    {
+        var program = FindProgram(stage);
+        if (program >= stage.Length)
+        {
+            return null;
+        }
+
+        var name = ProgramName(stage[program]);
+        if (string.Equals(name, "printf", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ShellUncheckableException("the guard cannot check a script piped into a shell");
+        }
+
+        if (!s_payloadWriters.Contains(name))
+        {
+            return null;
+        }
+
+        var words = stage.Skip(program + 1);
+        if (string.Equals(name, "echo", StringComparison.OrdinalIgnoreCase))
+        {
+            words = words.SkipWhile(w => w.Length > 1 && w[0] == '-' && w.Skip(1).All(c => c is 'n' or 'e' or 'E'));
+        }
+
+        return string.Join(' ', words);
+    }
+
+    // env -S "cmd args": the argument is split into the wrapped command. Options are read per letter; an option the
+    // tables do not know fails closed.
+    private static string? EnvSplitString(string[] command, int first)
+    {
+        if (first < 0 || !string.Equals(ProgramName(command[first]), "env", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var options = s_wrapperOptions["env"];
+        for (var i = first + 1; i < command.Length && command[i].StartsWith('-') && command[i].Length > 1; i++)
+        {
+            var option = command[i];
+            if (option.StartsWith("--", StringComparison.Ordinal))
+            {
+                if (option.StartsWith("--split-string=", StringComparison.Ordinal))
+                {
+                    return option["--split-string=".Length..];
+                }
+
+                if (option == "--split-string")
+                {
+                    return i + 1 < command.Length ? command[i + 1] : null;
+                }
+
+                CheckKnownLongEnvOption(option);
+                i += s_longValueOptions.Contains(option) ? 1 : 0;
+                continue;
+            }
+
+            for (var k = 1; k < option.Length; k++)
+            {
+                var letter = option[k];
+                if (letter == 'S')
+                {
+                    return k < option.Length - 1 ? option[(k + 1)..] : i + 1 < command.Length ? command[i + 1] : null;
+                }
+
+                if (options.ValueLetters.Contains(letter, StringComparison.Ordinal))
+                {
+                    i += k == option.Length - 1 ? 1 : 0;
+                    break;
+                }
+
+                if (!options.FlagLetters.Contains(letter, StringComparison.Ordinal))
+                {
+                    throw new ShellUncheckableException("the guard does not know this env option");
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static void CheckKnownLongEnvOption(string option)
+    {
+        if (!option.Contains('=', StringComparison.Ordinal) && !s_longValueOptions.Contains(option) && !s_longFlagOptions.Contains(option))
+        {
+            throw new ShellUncheckableException("the guard does not know this env option");
+        }
+    }
+
     private static void ExpandNested(string[] command, List<IReadOnlyList<string>> commands, int depth)
     {
         string? nested = null;
@@ -139,6 +309,8 @@ internal static class ShellTokenizer
         {
             nested = JoinRest(command, first + 1);
         }
+
+        nested ??= EnvSplitString(command, first);
 
         var program = FindProgram(command);
         if (nested is null && program < command.Length)
@@ -181,7 +353,12 @@ internal static class ShellTokenizer
     private static string JoinRest(string[] command, int start) =>
         command.Length - start == 1
             ? command[start]
-            : string.Join(' ', command.Skip(start).Select(w => w.Any(char.IsWhiteSpace) ? $"\"{w}\"" : w));
+            : string.Join(' ', command.Skip(start).Select(QuoteForRejoin));
+
+    private static string QuoteForRejoin(string word) =>
+        word.Any(char.IsWhiteSpace) || word.Contains('"', StringComparison.Ordinal)
+            ? "\"" + word.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\""
+            : word;
 
     /// <summary>One pass over the text; nested scanners share the output list and continue at their own position.</summary>
     private sealed class Scanner(string text, List<IReadOnlyList<string>> commands, int depth)
@@ -189,13 +366,21 @@ internal static class ShellTokenizer
         private readonly List<string> _words = [];
         private readonly StringBuilder _word = new();
         private readonly List<Heredoc> _heredocs = [];
+        private readonly List<int> _hereStringAt = [];
+        private readonly List<string[]> _stages = [];
+        private readonly HashSet<int> _readerPipelines = [];
         private bool _inWord;
-        private string[]? _pipeSource;
+        private int _pipelineId;
+        private int _arithmeticParens;
 
         public int Position { get; private set; }
 
+        /// <summary>Inside <c>$(( ... ))</c>: <c>&lt;&lt;</c> is a shift, not a heredoc.</summary>
+        public bool InArithmetic { get; init; }
+
         public void ScanCommands(bool untilCloseParen)
         {
+            CheckDepth();
             var parens = 0;
             while (Position < text.Length)
             {
@@ -239,6 +424,15 @@ internal static class ShellTokenizer
                         EndCommand(pipeNext: false);
                         Position++;
                         break;
+                    case '(' when _arithmeticParens > 0 || (_words.Count == 0 && !_inWord && Peek(1) == '('):
+                        // "(( ... ))": arithmetic, not a subshell.
+                        _arithmeticParens++;
+                        Position++;
+                        break;
+                    case ')' when _arithmeticParens > 0:
+                        _arithmeticParens--;
+                        Position++;
+                        break;
                     case '(':
                         EndCommand(pipeNext: false);
                         Position++;
@@ -263,7 +457,18 @@ internal static class ShellTokenizer
                     case '`':
                         ReadBackticks();
                         break;
-                    case '<' when Peek(1) == '<' && Peek(2) != '<':
+                    case '<' when Peek(1) == '<' && Peek(2) == '<':
+                        // Here-string: its word is data fed to the command (see EndCommand).
+                        FlushWord();
+                        _hereStringAt.Add(_words.Count);
+                        Position += 3;
+                        break;
+                    case '<' when Peek(1) == '<' && IsShift():
+                        _word.Append("<<");
+                        _inWord = true;
+                        Position += 2;
+                        break;
+                    case '<' when Peek(1) == '<':
                         ReadHeredocStart();
                         break;
                     case '>':
@@ -282,6 +487,26 @@ internal static class ShellTokenizer
 
         private char Peek(int offset) => Position + offset < text.Length ? text[Position + offset] : '\0';
 
+        private void CheckDepth()
+        {
+            if (depth > MaxNesting)
+            {
+                throw new ShellUncheckableException("the command is nested too deeply for the guard to check");
+            }
+        }
+
+        // "<<" is a shift in $(( )), (( )) and as an argument of let.
+        private bool IsShift()
+        {
+            if (InArithmetic || _arithmeticParens > 0)
+            {
+                return true;
+            }
+
+            var program = FindProgram(_words);
+            return program < _words.Count && string.Equals(ProgramName(_words[program]), "let", StringComparison.Ordinal);
+        }
+
         private void FlushWord()
         {
             if (_inWord)
@@ -295,6 +520,7 @@ internal static class ShellTokenizer
         private void EndCommand(bool pipeNext)
         {
             FlushWord();
+            var hereStrings = TakeHereStrings();
             if (_words.Count == 0)
             {
                 return;
@@ -302,17 +528,62 @@ internal static class ShellTokenizer
 
             var command = _words.ToArray();
             _words.Clear();
-            var source = _pipeSource;
-            _pipeSource = pipeNext ? command : null;
+            var source = _stages.Count > 0 ? _stages[^1] : null;
             commands.Add(command);
-            if (depth < MaxNesting)
-            {
-                ExpandNested(command, commands, depth + 1);
-            }
-
+            ExpandNested(command, commands, depth + 1);
+            AddAlternatePrograms(command);
             if (source is not null)
             {
                 AddXargsCommand(command, source);
+            }
+
+            if (IsScriptReader(command))
+            {
+                _readerPipelines.Add(_pipelineId);
+                hereStrings.ForEach(ScanLine);
+            }
+
+            // A shell reading stdin runs what earlier echo/printf stages of the pipeline wrote.
+            if (IsStdinShell(command))
+            {
+                _stages.Select(StagePayload).OfType<string>().ToList().ForEach(ScanLine);
+            }
+
+            _stages.Add(command);
+            if (!pipeNext)
+            {
+                _stages.Clear();
+                _pipelineId++;
+            }
+        }
+
+        private void ScanLine(string line) => new Scanner(line, commands, depth + 1).ScanCommands(untilCloseParen: false);
+
+        // The words after "<<<" are data for the command; take them out of its arguments.
+        private List<string> TakeHereStrings()
+        {
+            var values = new List<string>();
+            foreach (var index in _hereStringAt.OrderDescending())
+            {
+                if (index < _words.Count)
+                {
+                    values.Add(_words[index]);
+                    _words.RemoveAt(index);
+                }
+            }
+
+            _hereStringAt.Clear();
+            return values;
+        }
+
+        // "sudo --zz 3 git ...": the unknown option may take 3 as its value, so "git ..." is checked as a command too.
+        private void AddAlternatePrograms(string[] command)
+        {
+            var alternates = new List<int>();
+            FindProgram(command, alternates);
+            foreach (var alternate in alternates)
+            {
+                commands.Add(command[alternate..]);
             }
         }
 
@@ -375,7 +646,7 @@ internal static class ShellTokenizer
 
         private void ReadSubstitution()
         {
-            var nested = new Scanner(text, commands, depth) { Position = Position + 2 };
+            var nested = new Scanner(text, commands, depth + 1) { Position = Position + 2, InArithmetic = Peek(2) == '(' };
             nested.ScanCommands(untilCloseParen: true);
             Position = nested.Position;
             _inWord = true;
@@ -395,7 +666,7 @@ internal static class ShellTokenizer
                 body.Append(text[end]);
             }
 
-            new Scanner(body.ToString(), commands, depth).ScanCommands(untilCloseParen: false);
+            new Scanner(body.ToString(), commands, depth + 1).ScanCommands(untilCloseParen: false);
             Position = Math.Min(end + 1, text.Length);
             _inWord = true;
         }
@@ -502,10 +773,8 @@ internal static class ShellTokenizer
                 Position++;
             }
 
-            // A shell reading the body runs it; with an unquoted delimiter the shell expands $(...) and backticks in it.
-            var program = FindProgram(_words);
-            var isScript = program < _words.Count && s_scriptReaders.Contains(ProgramName(_words[program]));
-            _heredocs.Add(new Heredoc(delimiter.ToString(), stripTabs, Expands: !quoted, isScript));
+            // Whether a shell reads the body is known once the pipeline has ended (EndCommand fills _readerPipelines).
+            _heredocs.Add(new Heredoc(delimiter.ToString(), stripTabs, Expands: !quoted, _pipelineId));
         }
 
         // The body is data, except where a shell runs it or the delimiter is unquoted (then only its substitutions run).
@@ -528,8 +797,8 @@ internal static class ShellTokenizer
                     body.Append(line).Append('\n');
                 }
 
-                var nested = new Scanner(body.ToString(), commands, depth);
-                if (heredoc.IsScript)
+                var nested = new Scanner(body.ToString(), commands, depth + 1);
+                if (_readerPipelines.Contains(heredoc.Pipeline))
                 {
                     nested.ScanCommands(untilCloseParen: false);
                 }
@@ -545,6 +814,7 @@ internal static class ShellTokenizer
         // Only $(...) and backticks of text that is otherwise data.
         private void ScanSubstitutions()
         {
+            CheckDepth();
             while (Position < text.Length)
             {
                 if (text[Position] == '\\')
@@ -566,6 +836,17 @@ internal static class ShellTokenizer
             }
         }
 
-        private readonly record struct Heredoc(string Delimiter, bool StripTabs, bool Expands, bool IsScript);
+        private readonly record struct Heredoc(string Delimiter, bool StripTabs, bool Expands, int Pipeline);
     }
 }
+
+// Control flow only: the guard turns it into a deny (a command it cannot check must not pass).
+#pragma warning disable CA1064, CA1032 // Internal on purpose, one fixed message; never leaves the guard.
+internal sealed class ShellUncheckableException : Exception
+{
+    public ShellUncheckableException(string reason)
+        : base(reason)
+    {
+    }
+}
+#pragma warning restore CA1064

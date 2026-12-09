@@ -108,10 +108,19 @@ internal static class GuardedPaths
             .Select(relative => Normalize(RepoPaths.ToFullPath(context.RepoRoot, relative)))
             .Append(BaselineFullPath(context));
 
-        var inRepo = RelativeTo(Normalize(context.RepoRoot), directory + "/x") is not null;
-        if (inRepo && File.Exists(Path.Combine(directory, GateFileKinds.NuGetConfigName)))
+        var root = Normalize(context.RepoRoot);
+        var inRepo = string.Equals(directory, root, Comparison) || RelativeTo(root, directory + "/x") is not null;
+        if (inRepo)
         {
-            candidates = candidates.Append(directory + "/" + GateFileKinds.NuGetConfigName);
+            // A dot-directory glob (".g*", ".*") can match .git or .husky.
+            if (namePattern.StartsWith('.')
+                && (FileSystemName.MatchesSimpleExpression(namePattern, ".git", ignoreCase: true)
+                    || FileSystemName.MatchesSimpleExpression(namePattern, ".husky", ignoreCase: true)))
+            {
+                return true;
+            }
+
+            candidates = candidates.Concat(ExistingNuGetConfigs(directory));
         }
 
         foreach (var candidate in candidates)
@@ -125,6 +134,25 @@ internal static class GuardedPaths
         }
 
         return false;
+    }
+
+    // Any casing of NuGet.config that exists in the directory ("nuget.config" is common on Linux).
+    private static List<string> ExistingNuGetConfigs(string directory)
+    {
+        try
+        {
+            return Directory.Exists(directory)
+                ? Directory.EnumerateFiles(directory)
+                    .Select(Path.GetFileName)
+                    .Where(name => string.Equals(name, GateFileKinds.NuGetConfigName, Comparison))
+                    .Select(name => directory + "/" + name)
+                    .ToList()
+                : [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     private static string BaselineFullPath(GuardContext context) =>

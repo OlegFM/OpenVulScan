@@ -45,18 +45,27 @@ internal static class ShellCommandGuard
     // Every non-option argument is written (removed, moved away, truncated, created).
     private static readonly HashSet<string> s_writeAll = new(StringComparer.OrdinalIgnoreCase)
     {
-        "rm", "mv", "tee", "chmod", "chown", "truncate", "del", "erase", "ren", "rmdir", "rd",
-        "remove-item", "ri", "move-item", "move", "mi", "rename-item", "rni", "set-content", "sc", "add-content", "ac",
+        "rm", "tee", "chmod", "chown", "truncate", "del", "erase", "ren", "rmdir", "rd",
+        "remove-item", "ri", "rename-item", "rni", "set-content", "sc", "add-content", "ac",
         "clear-content", "clc", "out-file", "new-item", "ni",
     };
 
-    // Only the destination (the last argument) is written.
-    private static readonly HashSet<string> s_writeLast = new(StringComparer.OrdinalIgnoreCase)
+    // Copy/move/link: the destination is written, and a destination directory receives each source under its own name.
+    private static readonly HashSet<string> s_copyMove = new(StringComparer.OrdinalIgnoreCase)
     {
-        "cp", "ln", "copy-item", "copy", "cpi",
+        "cp", "mv", "ln", "copy-item", "move-item", "copy", "move", "cpi", "mi",
     };
 
-    private static readonly HashSet<string> s_destinationOptions = new(StringComparer.OrdinalIgnoreCase)
+    // The POSIX ones take clustered short options ("-vt DIR").
+    private static readonly HashSet<string> s_posixCopyMove = new(StringComparer.OrdinalIgnoreCase) { "cp", "mv", "ln" };
+
+    // Moving also removes the sources.
+    private static readonly HashSet<string> s_moves = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mv", "move-item", "move", "mi",
+    };
+
+    private static readonly HashSet<string> s_targetDirectoryOptions = new(StringComparer.OrdinalIgnoreCase)
     {
         "-t", "--target-directory", "-destination",
     };
@@ -66,23 +75,14 @@ internal static class ShellCommandGuard
         "export", "set", "declare", "typeset",
     };
 
-    // Copy/move: a destination that is a directory receives each source under its own name.
-    private static readonly HashSet<string> s_copyMove = new(StringComparer.OrdinalIgnoreCase)
+    // git config options that only read; the rest (--unset, --add, --edit, ...) may write.
+    private static readonly HashSet<string> s_configReadOptions = new(StringComparer.Ordinal)
     {
-        "cp", "mv", "copy-item", "move-item", "copy", "move", "cpi", "mi",
+        "--get", "--get-all", "--get-regexp", "--list", "-l", "--global", "--system", "--local", "--worktree",
+        "--show-origin", "--show-scope", "--null", "-z", "--name-only",
     };
 
-    private static readonly HashSet<string> s_configWriteOptions = new(StringComparer.Ordinal)
-    {
-        "--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit",
-    };
-
-    private static readonly HashSet<string> s_configWriteCommands = new(StringComparer.Ordinal)
-    {
-        "set", "unset", "edit", "rename-section", "remove-section",
-    };
-
-    private static readonly HashSet<string> s_envSetters =new(StringComparer.OrdinalIgnoreCase) { "set-item", "si", "new-item", "ni" };
+    private static readonly HashSet<string> s_envSetters = new(StringComparer.OrdinalIgnoreCase) { "set-item", "si", "new-item", "ni" };
 
     private static readonly HashSet<string> s_commitValueOptions = new(StringComparer.Ordinal)
     {
@@ -100,8 +100,18 @@ internal static class ShellCommandGuard
         ArgumentNullException.ThrowIfNull(commandLine);
         ArgumentNullException.ThrowIfNull(context);
 
+        IReadOnlyList<IReadOnlyList<string>> commands;
+        try
+        {
+            commands = ShellTokenizer.SplitCommands(commandLine);
+        }
+        catch (ShellUncheckableException ex)
+        {
+            return new GuardDecision($"Blocked: {ex.Message}. {Policy}Ask the human to run it, or split it into simpler commands.");
+        }
+
         var cwd = context.Cwd;
-        foreach (var command in ShellTokenizer.SplitCommands(commandLine))
+        foreach (var command in commands)
         {
             var decision = EvaluateCommand(command, ref cwd, context);
             if (decision is not null)
@@ -263,21 +273,16 @@ internal static class ShellCommandGuard
             return environment;
         }
 
+        if (s_copyMove.Contains(name))
+        {
+            return CopyMoveWrites(name, args, cwd, context) ? s_protectedWrite : null;
+        }
+
         var positional = args.Where(a => !a.StartsWith('-')).ToList();
         IEnumerable<string> written;
         if (s_writeAll.Contains(name))
         {
             written = positional;
-        }
-        else if (s_writeLast.Contains(name))
-        {
-            // The destination is the last word, or the word after -t / --target-directory / -Destination.
-            written = positional.Count == 0 ? [] : [positional[^1]];
-            var option = args.FindIndex(a => s_destinationOptions.Contains(a));
-            if (option >= 0 && option + 1 < args.Count)
-            {
-                written = written.Append(args[option + 1]);
-            }
         }
         else if (IsInPlaceEditor(name, args))
         {
@@ -288,43 +293,85 @@ internal static class ShellCommandGuard
             return null;
         }
 
-        if (written.Any(w => IsGuardedPath(w, cwd, context)))
-        {
-            return s_protectedWrite;
-        }
-
-        return s_copyMove.Contains(name) && CopiesIntoGuardedPath(positional, cwd, context) ? s_protectedWrite : null;
+        return written.Any(w => IsGuardedPath(w, cwd, context)) ? s_protectedWrite : null;
     }
 
-    // "cp ../tpl/global.json ." writes ./global.json: when the destination is a directory, each source lands in it.
-    private static bool CopiesIntoGuardedPath(List<string> positional, string cwd, GuardContext context)
+    // The destination is "-t DIR" / "--target-directory[=]DIR" / "-Destination DIR" or else the last word; everything
+    // else is a source. A destination that is a directory receives each source under its own name
+    // ("cp ../tpl/global.json ." writes ./global.json); a move also removes its sources.
+    private static bool CopyMoveWrites(string name, List<string> args, string cwd, GuardContext context)
     {
-        if (positional.Count < 2)
+        string? targetDirectory = null;
+        var sources = new List<string>();
+        for (var i = 0; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (s_targetDirectoryOptions.Contains(arg) && i + 1 < args.Count)
+            {
+                targetDirectory = args[++i];
+            }
+            else if (arg.StartsWith("--target-directory=", StringComparison.OrdinalIgnoreCase))
+            {
+                targetDirectory = arg["--target-directory=".Length..];
+            }
+            else if (!arg.StartsWith('-'))
+            {
+                sources.Add(arg);
+            }
+            else if (s_posixCopyMove.Contains(name) && !arg.StartsWith("--", StringComparison.Ordinal))
+            {
+                // "-t DIR", "-tDIR", "-vt DIR": 't' in a cluster takes the rest of the cluster or the next word.
+                var t = arg.IndexOf('t', StringComparison.Ordinal);
+                if (t > 0)
+                {
+                    targetDirectory = t < arg.Length - 1 ? arg[(t + 1)..] : i + 1 < args.Count ? args[++i] : null;
+                }
+            }
+        }
+
+        var destination = targetDirectory;
+        if (destination is null && sources.Count > 0)
+        {
+            destination = sources[^1];
+            sources.RemoveAt(sources.Count - 1);
+            if (sources.Count == 0 && string.Equals(name, "ln", StringComparison.OrdinalIgnoreCase))
+            {
+                // "ln SRC" links SRC's name into the current directory.
+                sources.Add(destination);
+                destination = ".";
+            }
+        }
+
+        if ((s_moves.Contains(name) && sources.Any(s => IsGuardedPath(s, cwd, context)))
+            || (destination is not null && IsGuardedPath(destination, cwd, context)))
+        {
+            return true;
+        }
+
+        var destinationPath = destination is null ? null : GuardedPaths.Resolve(destination, cwd);
+        if (destinationPath is null)
         {
             return false;
         }
 
-        var destination = positional[^1];
-        var destinationPath = GuardedPaths.Resolve(destination, cwd);
-        var isDirectory = destination.EndsWith('/') || destination.EndsWith('\\') || destination is "." or ".."
-            || (destinationPath is not null && Directory.Exists(destinationPath));
-        if (!isDirectory || destinationPath is null)
+        var isDirectory = targetDirectory is not null || destination!.EndsWith('/') || destination.EndsWith('\\')
+            || destination is "." or ".." || Directory.Exists(destinationPath);
+        return isDirectory && sources.Any(source =>
         {
-            return false;
-        }
-
-        return positional.Take(positional.Count - 1).Any(source =>
-        {
-            var fileName = source.TrimEnd('/', '\\')[(source.TrimEnd('/', '\\').LastIndexOfAny(['/', '\\']) + 1)..];
+            var trimmed = source.TrimEnd('/', '\\');
+            var fileName = trimmed[(trimmed.LastIndexOfAny(['/', '\\']) + 1)..];
             return fileName.Length > 0 && GuardedPaths.IsGuarded(Path.Combine(destinationPath, fileName), context);
         });
     }
 
-    // The files an in-place editor changes: positionals minus the script (the values of -e / -f, else the first one).
+    // The files an in-place editor changes: positionals minus the script word. The script is the value of an exact
+    // -e / -f / --expression / --file, else the first positional. A cluster that may end in such an option (-ie, -pe)
+    // leaves it unclear which word is the script, so then every positional counts (over-matching is the safe side).
     private static List<string> FileOperands(List<string> args)
     {
         var files = new List<string>();
         var hasScriptOption = false;
+        var ambiguous = false;
         for (var i = 0; i < args.Count; i++)
         {
             var arg = args[i];
@@ -332,7 +379,7 @@ internal static class ShellCommandGuard
             {
                 hasScriptOption = true;
             }
-            else if (arg is "--expression" or "--file" || IsScriptCluster(arg))
+            else if (arg is "-e" or "-f" or "--expression" or "--file")
             {
                 hasScriptOption = true;
                 i++;
@@ -341,19 +388,19 @@ internal static class ShellCommandGuard
             {
                 files.Add(arg);
             }
+            else
+            {
+                ambiguous |= arg.Length > 2 && arg[1] != '-' && arg.Skip(1).All(char.IsAsciiLetter) && arg[^1] is 'e' or 'f';
+            }
         }
 
-        if (!hasScriptOption && files.Count > 0)
+        if (!hasScriptOption && !ambiguous && files.Count > 0)
         {
             files.RemoveAt(0);
         }
 
         return files;
     }
-
-    // "-e", "-f", "-ne", "-pe": letters only, ending in the option that takes the script as its next word.
-    private static bool IsScriptCluster(string arg) =>
-        arg.Length > 1 && arg[0] == '-' && arg[1] != '-' && arg.Skip(1).All(char.IsAsciiLetter) && arg[^1] is 'e' or 'f';
 
     private static bool IsInPlaceEditor(string name, List<string> args) =>
         (string.Equals(name, "sed", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "perl", StringComparison.OrdinalIgnoreCase))
@@ -480,8 +527,9 @@ internal static class ShellCommandGuard
         return null;
     }
 
-    // A config command naming a sensitive key is allowed only as a read: the key is the single positional (after an
-    // optional "get"/"list" subcommand) and there is no write option or write subcommand.
+    // A config command naming a sensitive key is allowed only as a read: the key is the LAST argument and everything
+    // before it is a known read option (--file/-f with its value, --type=/--default= glued) or one leading
+    // "get"/"list" subcommand. Anything else (a value, "--", --unset, --add, ...) may write.
     private static GuardDecision? EvaluateConfig(List<string> args)
     {
         if (!args.Any(IsSensitiveConfigKey))
@@ -489,15 +537,32 @@ internal static class ShellCommandGuard
             return null;
         }
 
-        var positionals = args.Where(a => !a.StartsWith('-')).ToList();
-        if (positionals.Count > 0 && positionals[0] is "get" or "list")
+        return IsConfigRead(args) ? null : s_hookBypass;
+    }
+
+    private static bool IsConfigRead(List<string> args)
+    {
+        var subcommandSeen = false;
+        for (var i = 0; i < args.Count - 1; i++)
         {
-            positionals.RemoveAt(0);
+            var arg = args[i];
+            if (arg is "--file" or "-f")
+            {
+                i++;
+            }
+            else if (!subcommandSeen && arg is "get" or "list")
+            {
+                subcommandSeen = true;
+            }
+            else if (!s_configReadOptions.Contains(arg)
+                && !arg.StartsWith("--type=", StringComparison.Ordinal)
+                && !arg.StartsWith("--default=", StringComparison.Ordinal))
+            {
+                return false;
+            }
         }
 
-        var isRead = positionals.Count == 1
-            && !args.Any(a => s_configWriteOptions.Contains(a) || s_configWriteCommands.Contains(a));
-        return isRead ? null : s_hookBypass;
+        return args.Count > 0 && IsSensitiveConfigKey(args[^1]);
     }
 
     // git checkout <tree-ish> [--] <path>: writes the working tree from a rev. HEAD or the index is the allowed restore.

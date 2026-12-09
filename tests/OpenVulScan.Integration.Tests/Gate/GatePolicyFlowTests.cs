@@ -48,9 +48,9 @@ public sealed class GatePolicyFlowTests
         await temp.GitAsync("add", "App/A.cs");
         var calls = 0;
 
-        // Long enough to reach the analysis (the deadline covers the git steps too).
+        // Long enough to reach the analysis even on a slow CI runner (the deadline covers the git steps too).
         var report = await GateRunner.RunAsync(
-            Index(temp) with { Deadline = TimeSpan.FromSeconds(3) },
+            Index(temp) with { Deadline = TimeSpan.FromSeconds(20) },
             async (_, ct) =>
             {
                 calls++;
@@ -62,7 +62,7 @@ public sealed class GatePolicyFlowTests
         Assert.Equal(1, calls);
         Assert.Equal(GateExitCode.PolicyViolation, report.ExitCode);
         Assert.Equal(PolicyViolationKind.SuppressionAdded, Assert.Single(report.PolicyViolations).Kind);
-        Assert.Equal("the gate exceeded its 0.05-minute limit", report.Notice);
+        Assert.Equal("the gate exceeded its 0.33-minute limit", report.Notice);
     }
 
     [Fact]

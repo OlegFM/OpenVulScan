@@ -19,6 +19,10 @@ All notable changes to this project are documented in this file. The format is b
   adds are never suppressed, except lines a merge brings from the other parent. The text report
   goes to stderr; `--format json` writes JSON to stdout or `--output`. `--worktree` analyses the
   checked-out files (CI); `--policy-range <from>..<to>` adds the range's policy changes for review.
+- **`ovs hook install` / `ovs hook uninstall`** — write or remove the git `pre-commit` hook that runs
+  `dotnet ovs gate` (it honours `core.hooksPath` and linked worktrees). The hook skips repositories
+  without `.openvulscan.json`, exits 2 with `dotnet tool restore` advice when the tool is not
+  restored, and a hook it did not write is never overwritten or removed (exit 1).
 - **Commit gate documentation** — ADR-005 (`docs/adr/005-agent-commit-gate.md`) records the gate
   decisions, exit-code contract and accepted residual risks; the design spec gains an amendments
   section (A1-A18); the README has a `Commit gate` section (configuration, exit codes, hook setup

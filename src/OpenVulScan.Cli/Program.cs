@@ -11,6 +11,7 @@ internal sealed class Program
         rootCommand.AddCommand(new RulesCommand());
         rootCommand.AddCommand(new BaselineCommand());
         rootCommand.AddCommand(new GateCommand());
+        rootCommand.AddCommand(new HookCommand());
         return await rootCommand.InvokeAsync(args).ConfigureAwait(false);
     }
 }

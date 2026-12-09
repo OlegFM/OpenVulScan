@@ -123,7 +123,7 @@ Baseline создаётся командами `ovs baseline create|update|prune
 |---|---|
 | 0 | коммит проходит (в том числе нет изменений C#/проектов или гейт не подключён) |
 | 1 | коммит добавляет новые находки или вызывает ошибки компиляции |
-| 2 | анализ не выполнялся или ему нельзя доверять (не загрузился solution, не восстановлены проекты, версия `ovs` не совпадает с закреплённой, таймаут) |
+| 2 | анализ не выполнялся или ему нельзя доверять: проекты не загрузились или не восстановлены, инструмент не восстановлен или его версия не совпадает с закреплённой, есть неиндексированные правки проектных файлов, `gate.rules` пуст или содержит неизвестный код, ошибки компиляции есть и в HEAD, истёк лимит времени |
 | 3 | нарушение политики (подавления, baseline, защищённые файлы) |
 
 Приоритет: 3 важнее 2, 2 важнее 1. Текстовый отчёт идёт в stderr; `--format json` пишет JSON в
@@ -142,26 +142,56 @@ dotnet tool restore && dotnet ovs hook install
 
 Порядок подключения: сначала закоммитьте конфиг, baseline и закреплённую версию. Сам этот коммит
 гейт отклонит с кодом 3, поэтому делайте его с `git commit --no-verify` (или сначала сделайте
-коммит, а потом выполните `hook install`). После этого установите хук.
+коммит, а потом выполните `hook install`). Коммиты, сделанные до установки хука, гейтом не
+проверяются.
 
-Если вы используете менеджер хуков, команда одна и та же; перед ней нужна та же проверка конфига,
-что и в сгенерированном хуке (`[ -f .openvulscan.json ] || exit 0`):
+Если менеджера хуков нет, используйте `dotnet ovs hook install`: он ставит хук `pre-commit` и
+ясно сообщает, если инструмент не восстановлен.
 
-```bash
-# Husky.Net: задача в .husky/task-runner.json, команда dotnet, аргументы ["ovs", "gate"]
-# lefthook (lefthook.yml)
+Если вы используете менеджер хуков, подключите гейт одной из команд ниже. Перед `dotnet ovs gate`
+в каждой стоит проверка конфига: гейт пропускается, только если `.openvulscan.json` нет ни в
+индексе, ни в HEAD (так репозитории и ветки без гейта работают, а удаление конфига с диска не
+отключает гейт).
+
+Husky.Net, `.husky/task-runner.json`:
+
+```json
+{
+  "tasks": [
+    {
+      "name": "ovs-gate",
+      "group": "pre-commit",
+      "command": "sh",
+      "args": [
+        "-c",
+        "git cat-file -e :.openvulscan.json 2>/dev/null || git cat-file -e HEAD:.openvulscan.json 2>/dev/null || exit 0; exec dotnet ovs gate"
+      ]
+    }
+  ]
+}
+```
+
+lefthook, `lefthook.yml`:
+
+```yaml
 pre-commit:
   commands:
-    ovs:
-      run: dotnet ovs gate
-# pre-commit (.pre-commit-config.yaml)
-- repo: local
-  hooks:
-    - id: ovs-gate
-      name: ovs gate
-      entry: dotnet ovs gate
-      language: system
-      pass_filenames: false
+    ovs-gate:
+      run: sh -c 'git cat-file -e :.openvulscan.json 2>/dev/null || git cat-file -e HEAD:.openvulscan.json 2>/dev/null || exit 0; exec dotnet ovs gate'
+```
+
+pre-commit, `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: ovs-gate
+        name: ovs gate
+        entry: sh -c 'git cat-file -e :.openvulscan.json 2>/dev/null || git cat-file -e HEAD:.openvulscan.json 2>/dev/null || exit 0; exec dotnet ovs gate'
+        language: system
+        pass_filenames: false
+        always_run: true
 ```
 
 Гейт на большом solution идёт до 9 минут, поэтому агенту нужно запускать `git commit` с таймаутом

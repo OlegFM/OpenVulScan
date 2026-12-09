@@ -150,6 +150,8 @@ an adversary. The CI gate in range mode (`--worktree --policy-range`) is the aut
   not a failure.
 - Unrestored-project detection walks the intermediate-assembly directory chain; a repository
   whose `MSBuildProjectExtensionsPath` lies outside it is refused every time (exit 2).
+- UTF-16 `0x0A` byte shifts in `--text` diffs are avoided by treating UTF-16/32 files as added
+  (amendment A10).
 - Design-time builds rewrite `obj/` intermediates on every analysis, as in any IDE; sources and
   the index are never modified.
 - Reverting a root commit under the gate exits 2 (there is no `REVERT_HEAD^`).

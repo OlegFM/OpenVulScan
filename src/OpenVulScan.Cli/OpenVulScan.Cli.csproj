@@ -3,7 +3,25 @@
     <AssemblyName>OpenVulScan.Cli</AssemblyName>
     <RootNamespace>OpenVulScan</RootNamespace>
     <OutputType>Exe</OutputType>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>ovs</ToolCommandName>
+    <RollForward>Major</RollForward>
+    <PackageId>OpenVulScan.Cli</PackageId>
+    <Version>0.1.0-dev</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Authors>OpenVulScan contributors</Authors>
+    <Description>OpenVulScan: open-source static analysis (SAST) for C# on Roslyn, with a commit gate for AI coding agents.</Description>
+    <PackageTags>sast;roslyn;static-analysis;csharp</PackageTags>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/OlegFM/OpenVulScan</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="System.CommandLine" />

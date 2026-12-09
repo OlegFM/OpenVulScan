@@ -6,6 +6,7 @@
     <AnalysisLevel>latest-all</AnalysisLevel>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>preview</LangVersion>
+    <IsPackable>false</IsPackable>
     <NoWarn>$(NoWarn);NU1503</NoWarn>
   </PropertyGroup>
 </Project>

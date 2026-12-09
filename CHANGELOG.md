@@ -64,6 +64,10 @@ All notable changes to this project are documented in this file. The format is b
   `update` requires `--rules` or `--tags` and appends only new findings of those rules.
   `baseline diff` prints `+ RULE path:line:col` for new findings and `- RULE path:line` for stale
   entries and exits 1 when any finding is new.
+- **`ovs` dotnet tool** — the CLI is packaged as the `OpenVulScan.Cli` tool (command `ovs`,
+  Apache-2.0, `LICENSE` added), so repositories can pin it in `.config/dotnet-tools.json` and run
+  `dotnet ovs gate`; `ovs --version` prints exactly the package version. `eng/smoke-tool.sh` packs,
+  installs and runs it, and the `tool-smoke` CI job runs that script.
 
 ### Changed
 

@@ -17,8 +17,8 @@ internal static class GitExecutable
 
     /// <summary>
     /// The first <c>git.exe</c> (Windows) or executable <c>git</c> (elsewhere) in an absolute
-    /// <paramref name="pathVariable"/> entry. Empty and relative entries and the entry naming
-    /// <paramref name="currentDirectory"/> are skipped.
+    /// <paramref name="pathVariable"/> entry. Empty and relative entries and entries naming
+    /// <paramref name="currentDirectory"/> or a directory under it are skipped.
     /// </summary>
     internal static string Resolve(string? pathVariable, string currentDirectory)
     {
@@ -29,7 +29,9 @@ internal static class GitExecutable
         foreach (var rawEntry in (pathVariable ?? string.Empty).Split(Path.PathSeparator))
         {
             var entry = OperatingSystem.IsWindows() ? rawEntry.Trim('"') : rawEntry;
-            if (!Path.IsPathFullyQualified(entry) || RepoPaths.PathComparer.Equals(Normalize(entry), current))
+            if (!Path.IsPathFullyQualified(entry)
+                || RepoPaths.PathComparer.Equals(Normalize(entry), current)
+                || RepoPaths.ToRepoRelative(current, entry) is not null)
             {
                 continue;
             }

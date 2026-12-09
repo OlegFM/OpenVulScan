@@ -12,12 +12,14 @@ namespace OpenVulScan;
 /// </summary>
 internal sealed class GitRepository
 {
-    // Independent of the user's diff.* config (incl. diff.algorithm, so a hook and CI see the same lines) and of
-    // -diff attributes; whitespace-only changes are not line changes (amendment A9).
+    // Independent of the user's diff.* config (diff.algorithm, diff.indentHeuristic, diff.interHunkContext,
+    // diff.submodule, ...; so a hook and CI see the same lines) and of -diff attributes; whitespace-only changes are
+    // not line changes (amendment A9).
     private static readonly string[] s_unifiedDiffFlags =
     [
-        "-U0", "-M", "--diff-algorithm=myers", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
-        "--no-relative", "--ignore-space-change", "--src-prefix=a/", "--dst-prefix=b/",
+        "-U0", "-M", "--diff-algorithm=myers", "--indent-heuristic", "--inter-hunk-context=0", "--submodule=short",
+        "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--no-relative", "--ignore-space-change",
+        "--src-prefix=a/", "--dst-prefix=b/",
     ];
 
     private static readonly UTF8Encoding s_utf8 = new(encoderShouldEmitUTF8Identifier: false);

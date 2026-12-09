@@ -77,6 +77,28 @@ public sealed class GitParserTests
         "@@ -0,0 +1 @@\n" +
         "+x\n";
 
+    // A type change (`T`): `x.cs` committed as a symlink (`git update-index --add --cacheinfo 120000,<blob>,x.cs`,
+    // target "target.cs"), then staged as a regular 3-line file. Name-status is `T\0x.cs\0`; the unified diff
+    // (`-c core.quotepath=off diff --cached` + the GitRepository flags) prints a delete and an add of the same path.
+    private const string CapturedTypeChangeDiff =
+        "diff --git a/x.cs b/x.cs\n" +
+        "deleted file mode 120000\n" +
+        "index 933a985..0000000\n" +
+        "--- a/x.cs\n" +
+        "+++ /dev/null\n" +
+        "@@ -1 +0,0 @@\n" +
+        "-target.cs\n" +
+        "\\ No newline at end of file\n" +
+        "diff --git a/x.cs b/x.cs\n" +
+        "new file mode 100644\n" +
+        "index 0000000..d98355a\n" +
+        "--- /dev/null\n" +
+        "+++ b/x.cs\n" +
+        "@@ -0,0 +1,3 @@\n" +
+        "+class X\n" +
+        "+{\n" +
+        "+}\n";
+
     private const string OldCyrillicPath = "src/путь с пробелом/Файл.cs";
     private const string NewCyrillicPath = "src/новый путь/Файл 2.cs";
 
@@ -220,6 +242,27 @@ public sealed class GitParserTests
         Assert.Equal(["back\\slash.cs", "say \"hi\".cs", "tab\there.cs"], quoted.Select(f => f.Path));
         Assert.All(quoted, f => Assert.Equal([1], f.AddedLines));
         Assert.All(quoted, f => Assert.Null(f.OldPath));
+    }
+
+    [Fact]
+    public void TypeChangeSectionsAreMerged()
+    {
+        Assert.Equal([new GitChange('T', "x.cs", null)], NameStatusParser.Parse(Encoding.UTF8.GetBytes("T\0x.cs\0")));
+
+        // One entry per path: old-side and new-side numbering stay separate.
+        var file = Assert.Single(UnifiedDiffParser.Parse(CapturedTypeChangeDiff));
+        Assert.Equal("x.cs", file.Path);
+        Assert.Null(file.OldPath);
+        Assert.Equal([1, 2, 3], file.AddedLines.Order());
+        Assert.Equal([1], file.RemovedLines.Order());
+
+        // Two sections for one path that disagree on where it came from cannot be merged.
+        const string conflictingOrigins =
+            "diff --git a/a.cs b/x.cs\nsimilarity index 90%\nrename from a.cs\nrename to x.cs\n" +
+            "--- a/a.cs\n+++ b/x.cs\n@@ -1 +1 @@\n-p\n+q\n" +
+            "diff --git a/b.cs b/x.cs\nsimilarity index 90%\nrename from b.cs\nrename to x.cs\n" +
+            "--- a/b.cs\n+++ b/x.cs\n@@ -2 +2 @@\n-p\n+q\n";
+        Assert.Throws<GitException>(() => UnifiedDiffParser.Parse(conflictingOrigins));
     }
 
     [Fact]

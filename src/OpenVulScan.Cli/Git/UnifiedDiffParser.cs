@@ -21,8 +21,8 @@ internal static partial class UnifiedDiffParser
     ];
 
     /// <summary>
-    /// Returns one entry per file section that has <c>---</c>/<c>+++</c> headers (pure renames, mode changes
-    /// and empty new files have none and yield no entry).
+    /// Returns one entry per path that has a section with <c>---</c>/<c>+++</c> headers (pure renames, mode
+    /// changes and empty new files have none and yield no entry). Sections for the same path are merged.
     /// </summary>
     public static IReadOnlyList<GitFileLineChanges> Parse(string diff)
     {
@@ -92,10 +92,37 @@ internal static partial class UnifiedDiffParser
             }
 
             var renamed = oldPath is not null && newPath is not null && oldPath != newPath;
-            result.Add(new GitFileLineChanges(newPath ?? oldPath!, renamed ? oldPath : null, added, removed));
+            Add(result, new GitFileLineChanges(newPath ?? oldPath!, renamed ? oldPath : null, added, removed));
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Appends <paramref name="section"/>, or merges it into the entry for the same path: a type change
+    /// (<c>T</c>) prints a delete section and an add section for one path.
+    /// </summary>
+    private static void Add(List<GitFileLineChanges> result, GitFileLineChanges section)
+    {
+        var index = result.FindIndex(f => f.Path == section.Path);
+        if (index < 0)
+        {
+            result.Add(section);
+            return;
+        }
+
+        var existing = result[index];
+        if (existing.OldPath is not null && section.OldPath is not null && existing.OldPath != section.OldPath)
+        {
+            throw new GitException(
+                $"Unified diff has sections for '{section.Path}' from both '{existing.OldPath}' and '{section.OldPath}'.");
+        }
+
+        result[index] = new GitFileLineChanges(
+            existing.Path,
+            existing.OldPath ?? section.OldPath,
+            existing.AddedLines.Union(section.AddedLines).ToHashSet(),
+            existing.RemovedLines.Union(section.RemovedLines).ToHashSet());
     }
 
     [GeneratedRegex(@"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@", RegexOptions.CultureInvariant)]

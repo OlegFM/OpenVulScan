@@ -219,17 +219,26 @@ public sealed class GitRepositoryTests(ITestOutputHelper output)
         using var temp = await TempGitRepo.CreateAsync();
         temp.WriteFile("a.cs", "one\ntwo\nthree\nfour\nfive\n");
         temp.WriteFile("b.cs", "U1\n}\n}\n}\nU2\n");
+        temp.WriteFile("c.cs", "p\n\nq\n");
+        temp.WriteFile("d.cs", "x {\n    a;\n}\n");
         await temp.CommitAllAsync("init");
         await temp.GitAsync("config", "diff.mnemonicPrefix", "true");
         await temp.GitAsync("config", "diff.noprefix", "true");
         await temp.GitAsync("config", "color.ui", "always");
-        await temp.GitAsync("config", "diff.interHunkContext", "10");
+        // Fused hunks with suppressBlankEmpty print c.cs's blank context line as an empty line, which is not a
+        // valid hunk line.
+        await temp.GitAsync("config", "diff.interHunkContext", "3");
+        await temp.GitAsync("config", "diff.suppressBlankEmpty", "true");
         // patience anchors on the unique lines of b.cs: it would report +{2..5} -{1..4} instead of myers' +{1,5} -{1,5}.
         await temp.GitAsync("config", "diff.algorithm", "patience");
+        // Without the indent heuristic the insertion into d.cs slides down: +{2,3,4} instead of +{1,2,3}.
+        await temp.GitAsync("config", "diff.indentHeuristic", "false");
         temp.WriteFile(".git/info/attributes", "*.cs -diff\n");
         temp.WriteFile("a.cs", "one\nADDED\ntwo\nthree\nfour\nFIVE\n");
         temp.WriteFile("b.cs", "U2\n}\n}\n}\nU1\n");
-        await temp.GitAsync("add", "a.cs", "b.cs");
+        temp.WriteFile("c.cs", "P\n\nQ\n");
+        temp.WriteFile("d.cs", "x {\n    b;\n}\nx {\n    a;\n}\n");
+        await temp.GitAsync("add", "a.cs", "b.cs", "c.cs", "d.cs");
 
         var repo = await OpenAsync(temp.Root);
 
@@ -240,11 +249,47 @@ public sealed class GitRepositoryTests(ITestOutputHelper output)
 
         static void AssertLineChanges(IReadOnlyList<GitFileLineChanges> files)
         {
-            Assert.Equal(["a.cs", "b.cs"], files.Select(f => f.Path));
+            Assert.Equal(["a.cs", "b.cs", "c.cs", "d.cs"], files.Select(f => f.Path));
             Assert.Equal([2, 6], files[0].AddedLines.Order());
             Assert.Equal([5], files[0].RemovedLines);
             Assert.Equal([1, 5], files[1].AddedLines.Order());
             Assert.Equal([1, 5], files[1].RemovedLines.Order());
+            Assert.Equal([1, 3], files[2].AddedLines.Order());
+            Assert.Equal([1, 3], files[2].RemovedLines.Order());
+            Assert.Equal([1, 2, 3], files[3].AddedLines.Order());
+            Assert.Empty(files[3].RemovedLines);
+        }
+    }
+
+    [Fact]
+    public async Task TypeChangeYieldsOneLineChangeEntry()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        // Both sides go through update-index: with core.symlinks=false (Windows) `git add` keeps a symlink a symlink.
+        temp.WriteFile("x.cs", "target.cs");
+        var link = (await temp.GitAsync("hash-object", "-w", "x.cs")).Trim();
+        await temp.GitAsync("update-index", "--add", "--cacheinfo", "120000," + link + ",x.cs");
+        await temp.GitAsync("commit", "-q", "-m", "symlink");
+        temp.WriteFile("x.cs", "class X\n{\n}\n");
+        var file = (await temp.GitAsync("hash-object", "-w", "x.cs")).Trim();
+        await temp.GitAsync("update-index", "--cacheinfo", "100644," + file + ",x.cs");
+
+        var repo = await OpenAsync(temp.Root);
+
+        Assert.Equal([new GitChange('T', "x.cs", null)], await repo.GetStagedChangesAsync(s_ct));
+        AssertLineChanges(await repo.GetStagedLineChangesAsync(s_ct));
+
+        await temp.GitAsync("commit", "-q", "-m", "file");
+        Assert.Equal([new GitChange('T', "x.cs", null)], await repo.GetRangeChangesAsync("HEAD~1", "HEAD", s_ct));
+        AssertLineChanges(await repo.GetRangeLineChangesAsync("HEAD~1", "HEAD", s_ct));
+
+        static void AssertLineChanges(IReadOnlyList<GitFileLineChanges> files)
+        {
+            var change = Assert.Single(files);
+            Assert.Equal("x.cs", change.Path);
+            Assert.Null(change.OldPath);
+            Assert.Equal([1, 2, 3], change.AddedLines.Order());
+            Assert.Equal([1], change.RemovedLines);
         }
     }
 

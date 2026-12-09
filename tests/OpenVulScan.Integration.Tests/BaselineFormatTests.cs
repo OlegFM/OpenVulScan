@@ -106,6 +106,31 @@ public class BaselineFormatTests
     }
 
     [Fact]
+    public void ParseDropsRootedAndParentRowsInV1()
+    {
+        var legacy = "# OpenVulScan suppression baseline\n" +
+            "V3001\tsrc/Good.cs\t5\t1\tAAAAAAAA\n" +
+            "V3001\t../Shared/X.cs\t5\t1\tAAAAAAAA\n" +
+            "V3001\tC:/x.cs\t5\t1\tAAAAAAAA\n" +
+            "V3001\t//h/s/x.cs\t5\t1\tAAAAAAAA\n";
+
+        var document = BaselineFile.Parse(legacy);
+
+        Assert.Equal(1, document.Version);
+        Assert.Equal("src/Good.cs", Assert.Single(document.Entries).FilePath);
+    }
+
+    [Fact]
+    public void SerializeRejectsEntriesParseWouldReject()
+    {
+        foreach (var path in new[] { "//host/share/a.cs", "C:/a.cs", "/abs/a.cs", "src/../../a.cs", "" })
+        {
+            Assert.Throws<ArgumentException>(
+                () => BaselineFile.Serialize([new BaselineEntry("V3001", path, 1, 1, "AAAAAAAA")]));
+        }
+    }
+
+    [Fact]
     public void ParseNormalisesBackslashPaths()
     {
         var text = BaselineFile.HeaderV2 + "\nV3001\tsrc\\a.cs\t1\t1\tAAAAAAAA\n";

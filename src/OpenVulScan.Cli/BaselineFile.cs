@@ -67,6 +67,12 @@ internal static class BaselineFile
             {
                 if (!IsRepoRelative(entry.FilePath))
                 {
+                    if (version < 2)
+                    {
+                        // Legacy rows outside the repo never matched; drop them so they are never probed.
+                        continue;
+                    }
+
                     throw new FormatException($"baseline row {rowNumber}: path must be repo-relative");
                 }
 
@@ -97,6 +103,12 @@ internal static class BaselineFile
     {
         ArgumentNullException.ThrowIfNull(entries);
 
+        var bad = entries.FirstOrDefault(e => !IsRepoRelative(e.FilePath));
+        if (bad is not null)
+        {
+            throw new ArgumentException($"baseline path must be repo-relative: {bad.FilePath}", nameof(entries));
+        }
+
         var sb = new StringBuilder();
         sb.Append(HeaderV2).Append('\n');
         foreach (var e in entries
@@ -110,6 +122,19 @@ internal static class BaselineFile
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>Reads a baseline and rebases a legacy (v1) file onto the repository root.</summary>
+    public static IReadOnlyList<BaselineEntry> ReadRebased(string path, string solutionDirectory, string pathBase)
+    {
+        var document = Read(path);
+        if (document.Version >= 2)
+        {
+            return document.Entries;
+        }
+
+        var relative = RepoPaths.ToRepoRelative(pathBase, solutionDirectory) ?? string.Empty;
+        return RebaseV1(document.Entries, relative);
     }
 
     public static BaselineDocument Read(string path)

@@ -45,7 +45,7 @@ internal sealed class BaselineCommandHandler
         try
         {
             var targetPath = string.IsNullOrEmpty(baselinePath) ? "openvulscan.suppress" : baselinePath;
-            var existing = BaselineFile.Read(targetPath).Entries;
+            var existing = BaselineFile.ReadRebased(targetPath, SolutionDirectory(path), PathBase(path));
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
             var pathBase = PathBase(path);
             var current = ToEntries(diagnostics, pathBase);
@@ -83,7 +83,7 @@ internal sealed class BaselineCommandHandler
         try
         {
             var targetPath = string.IsNullOrEmpty(baselinePath) ? "openvulscan.suppress" : baselinePath;
-            var existing = BaselineFile.Read(targetPath).Entries;
+            var existing = BaselineFile.ReadRebased(targetPath, SolutionDirectory(path), PathBase(path));
             var (diagnostics, _, _) = await AnalysisRunner.RunAnalysisAsync(path, null, null, cancellationToken).ConfigureAwait(false);
             var pathBase = PathBase(path);
             var current = ToEntries(diagnostics, pathBase);
@@ -133,9 +133,12 @@ internal sealed class BaselineCommandHandler
 #pragma warning restore CA1031
     }
 
+    private static string SolutionDirectory(string path) =>
+        Path.GetDirectoryName(Path.GetFullPath(path)) ?? Directory.GetCurrentDirectory();
+
     private static string PathBase(string path)
     {
-        var solutionDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Directory.GetCurrentDirectory();
+        var solutionDirectory = SolutionDirectory(path);
         return RepoPaths.FindRoot(solutionDirectory) ?? solutionDirectory;
     }
 

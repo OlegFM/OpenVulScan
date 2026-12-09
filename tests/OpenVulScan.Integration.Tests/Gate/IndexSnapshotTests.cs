@@ -83,6 +83,38 @@ public sealed class IndexSnapshotTests
     }
 
     [Fact]
+    public async Task UnstagedTrackedNuGetConfigIsReported()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("NuGet.config", "<configuration />\n");
+        temp.WriteFile("src/App.csproj", "<Project />\n");
+        await temp.CommitAllAsync("init");
+        temp.WriteFile("NuGet.config", "<configuration><!-- x --></configuration>\n");
+
+        var snapshot = await SnapshotAsync(temp);
+
+        Assert.Equal(["NuGet.config"], snapshot.UnstagedProjectFiles);
+    }
+
+    [Fact]
+    public async Task UnstagedTrackedEvaluationFilesAreReported()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("Directory.Build.props", "<Project />\n");
+        temp.WriteFile("sub/Directory.Packages.props", "<Project />\n");
+        temp.WriteFile("global.json", "{}\n");
+        await temp.CommitAllAsync("init");
+        temp.WriteFile("Directory.Build.props", "<Project><!-- x --></Project>\n");
+        temp.WriteFile("sub/Directory.Packages.props", "<Project><!-- x --></Project>\n");
+        temp.WriteFile("global.json", "{ \"a\": 1 }\n");
+
+        var snapshot = await SnapshotAsync(temp);
+
+        Assert.Equal(
+            ["Directory.Build.props", "global.json", "sub/Directory.Packages.props"], snapshot.UnstagedProjectFiles);
+    }
+
+    [Fact]
     public async Task UntrackedDirectoryBuildPropsIsReported()
     {
         using var temp = await TempGitRepo.CreateAsync();

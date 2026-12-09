@@ -29,7 +29,7 @@ internal static class IndexSnapshotBuilder
         foreach (var path in changedPaths.Distinct(RepoPaths.PathComparer))
         {
             ct.ThrowIfCancellationRequested();
-            if (GateFileKinds.IsProjectOrBuildFile(path))
+            if (GateFileKinds.IsProjectOrBuildFile(path) || GateFileKinds.IsEvaluationFile(Path.GetFileName(path)))
             {
                 projectFiles.Add(path);
             }

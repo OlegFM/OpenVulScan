@@ -171,6 +171,60 @@ public sealed class ShellCommandGuardParkedTests
         ("Remove-Item ('global.json')", "", true),
         ("ri('global.json')", "", true),
         ("Clear-Content (Get-ChildItem *.json)", "", true),
+
+        // R86 N1: rm / rmdir are Remove-Item to PowerShell: only a source path of its own keeps the pipe from binding one
+        ("ls global.json | rm -ErrorAction SilentlyContinue", "", true),
+        ("ls global.json | rm -ea 0", "", true),
+        ("Get-ChildItem global.json | rm -Confirm:$false", "", true),
+        ("gci *.json | rmdir -Force:$true", "", true),
+        ("ls global.json | rm -Force -ErrorAction:Ignore", "", true),
+        ("gci bin | rm -r -fo", "", false),
+
+        // R86 N2: -NewName / -Destination / -Name are no source; a piped Rename-Item / Move-Item checks its producer
+        ("Get-ChildItem global.json | Rename-Item -NewName global.json.bak", "", true),
+        ("gci global.json | rni -NewName x", "", true),
+        ("gci .openvulscan.json | ren -NewName x.json", "", true),
+        ("gci global.json | Rename-Item a.txt b.txt", "", true),
+        ("gci global.json | Move-Item -Destination ../x", "", true),
+        ("New-Item -Name x.txt -ItemType File", "", false),
+        ("Rename-Item a.txt -NewName b.txt", "", false),
+
+        // R86 N3: a producer's path arrays are split
+        ("Get-ChildItem bin,global.json | Remove-Item", "", true),
+        ("gi a.txt,global.json | ri", "", true),
+        ("gci -Path bin,global.json | ri", "", true),
+        ("gci bin, global.json | ri", "", true),
+        ("gci bin,. -Recurse | Remove-Item -Recurse", "", true),
+        ("gci bin,obj | Remove-Item -Recurse", "", false),
+
+        // R86 N5: a ForEach-Object block whose writer takes $_ / $PSItem as its path writes the producer's items
+        ("Get-ChildItem *.json | ForEach-Object { Remove-Item $_ }", "", true),
+        ("gci *.json | % { ri $_.FullName }", "", true),
+        ("echo global.json | ForEach-Object { Remove-Item $_ }", "", true),
+        ("gci *.json | foreach { Remove-Item -Path $PSItem }", "", true),
+        ("gci ../tpl/*.json | % { Copy-Item $_ -Destination . }", "", true),
+        ("gci *.json | Where-Object { $_.Length -gt 0 } | ForEach-Object { Remove-Item $_ }", "", true),
+        ("gci src -Recurse -Filter *.tmp | ForEach-Object { Remove-Item $_.FullName }", "", false),
+        ("gci *.json | % { Set-Content -Path out.txt -Value $_ }", "", false),
+        ("gci *.json | %{ri $_}", "", true),
+        ("gci global.json | % { Rename-Item $_ -NewName x }", "", true),
+
+        // R86 N6: with -Recurse and no -Filter / -Include a wildcard leaf is the name pattern at every depth, and a
+        // matching directory brings its contents
+        ("Get-ChildItem -Recurse *.tmp | Remove-Item", "", false),
+        ("ls -r *.log | rm", "", false),
+        ("gci -r -include bin,obj -Directory | ri -r -fo", "", false),
+        ("gci -Recurse -Path c* | Remove-Item", "", true),
+        ("gci -r .g* | ri -r", "", true),
+        ("gci -Recurse -Force -Filter .git | Remove-Item -Recurse -Force", "", true),
+
+        // R86 (7): xargs -I / -i / --replace building a command string
+        ("echo 'rm global.json' | xargs -I{} sh -c '{}'", "", true),
+        ("echo global.json | xargs -i bash -c 'rm {}'", "", true),
+        ("echo global.json | xargs -I % pwsh -c 'Remove-Item %'", "", true),
+        ("echo x | xargs -I{} eval {}", "", true),
+        ("find . -name '*.tmp' | xargs -I{} rm {}", "", false),
+        ("echo x | xargs -I{} echo {}", "", false),
     ];
 
     [Fact]

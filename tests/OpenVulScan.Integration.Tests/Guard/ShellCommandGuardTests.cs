@@ -526,6 +526,8 @@ public sealed class ShellCommandGuardTests
             "cp --zz" + Repeat(" a", 10_000) + " .",
             Repeat("echo a | ", 10_000) + "sh -s",
             "git commit " + Repeat("$'\\x2d", 20_000),
+            "gci " + string.Join(' ', Enumerable.Range(1, 6_000).Select(i => "d" + i))
+                + " -Include " + string.Join(',', Enumerable.Range(1, 6_000).Select(i => "p" + i)) + " | Remove-Item",
         ];
         var context = ContextAt("");
         ShellCommandGuard.Evaluate("git status", context); // JIT

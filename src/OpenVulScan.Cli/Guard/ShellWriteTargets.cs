@@ -53,6 +53,7 @@ internal static partial class ShellWriteTargets
     private enum PowerShellParameter
     {
         Path,
+        NewName,
         Destination,
         Name,
         Data,
@@ -65,7 +66,7 @@ internal static partial class ShellWriteTargets
     private static readonly (string Name, PowerShellParameter Kind)[] s_powerShellParameters =
     [
         ("Path", PowerShellParameter.Path), ("LiteralPath", PowerShellParameter.Path), ("PSPath", PowerShellParameter.Path),
-        ("LP", PowerShellParameter.Path), ("FilePath", PowerShellParameter.Path), ("NewName", PowerShellParameter.Path),
+        ("LP", PowerShellParameter.Path), ("FilePath", PowerShellParameter.Path), ("NewName", PowerShellParameter.NewName),
         ("Destination", PowerShellParameter.Destination), ("Name", PowerShellParameter.Name),
         ("Value", PowerShellParameter.Data), ("InputObject", PowerShellParameter.Data), ("Encoding", PowerShellParameter.Data),
         ("ItemType", PowerShellParameter.Data), ("Type", PowerShellParameter.Data), ("Stream", PowerShellParameter.Data),
@@ -94,9 +95,18 @@ internal static partial class ShellWriteTargets
         "set-content", "sc", "add-content", "ac", "out-file",
     };
 
-    // What the PowerShell parameter parser found: values of path parameters, destinations, New-Item names, positionals.
+    // New-Item's -Path is optional (the current directory): its -Name names the item.
+    private static readonly HashSet<string> s_newItem = new(StringComparer.OrdinalIgnoreCase) { "new-item", "ni" };
+
+    // What the PowerShell parameter parser found: values of path parameters, new names, destinations, New-Item names,
+    // positionals.
     private sealed record PowerShellArguments(
-        List<string> Paths, List<string> Destinations, List<string> Names, List<string> Positionals, bool Ambiguous);
+        List<string> Paths,
+        List<string> NewNames,
+        List<string> Destinations,
+        List<string> Names,
+        List<string> Positionals,
+        bool Ambiguous);
 
     /// <summary>
     /// cp/mv/ln/Copy-Item/Move-Item: the destination is <c>-t DIR</c> / <c>--target-directory[=]DIR</c> /
@@ -326,18 +336,30 @@ internal static partial class ShellWriteTargets
     /// <summary>Whether the command moves (and so removes its sources).</summary>
     public static bool IsMove(string name) => s_moves.Contains(name);
 
-    /// <summary>Copy-Item / Move-Item with a source of its own (-Path / -LiteralPath or a positional), in either reading.</summary>
-    public static bool HasPowerShellSource(List<string> args) =>
-        PowerShellReadings(args).Any(reading =>
+    /// <summary>
+    /// The items a PowerShell file cmdlet names itself, in either reading (R86): the -Path / -LiteralPath / -PSPath / -LP /
+    /// -FilePath values, else the first positional (after an unknown parameter every positional), and New-Item's -Name.
+    /// -NewName and -Destination name no source: a pipeline still binds the items they act on.
+    /// </summary>
+    public static List<string> PowerShellSources(string name, List<string> args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        var sources = new List<string>();
+        foreach (var reading in PowerShellReadings(args))
         {
             var parsed = ReadPowerShellArguments(reading);
-            return parsed.Paths.Count > 0 || parsed.Positionals.Count > 0;
-        });
+            sources.AddRange(parsed.Paths);
+            sources.AddRange(parsed.Ambiguous ? parsed.Positionals : parsed.Positionals.Take(parsed.Paths.Count > 0 ? 0 : 1));
+            sources.AddRange(s_newItem.Contains(name) ? parsed.Names : []);
+        }
+
+        return sources;
+    }
 
     private static List<string> WrittenIn(string name, List<string> args)
     {
         var parsed = ReadPowerShellArguments(args);
-        var paths = parsed.Paths.Concat(parsed.Destinations).ToList();
+        var paths = parsed.Paths.Concat(parsed.NewNames).Concat(parsed.Destinations).ToList();
         var positionals = parsed.Positionals;
         if (!parsed.Ambiguous && s_dataSecondPositional.Contains(name))
         {
@@ -379,7 +401,7 @@ internal static partial class ShellWriteTargets
     // "-Name value", "-Name:value" and switches; any other word is a positional. Arrays are split where they are used.
     private static PowerShellArguments ReadPowerShellArguments(List<string> args)
     {
-        var parsed = new PowerShellArguments([], [], [], [], Ambiguous: false);
+        var parsed = new PowerShellArguments([], [], [], [], [], Ambiguous: false);
         var ambiguous = false;
         for (var i = 0; i < args.Count; i++)
         {
@@ -417,6 +439,7 @@ internal static partial class ShellWriteTargets
             var target = kind switch
             {
                 PowerShellParameter.Path => parsed.Paths,
+                PowerShellParameter.NewName => parsed.NewNames,
                 PowerShellParameter.Destination => parsed.Destinations,
                 PowerShellParameter.Name => parsed.Names,
                 _ => null,
@@ -497,7 +520,8 @@ internal static partial class ShellWriteTargets
     // whole as well: the path check must meet it to fail closed.
     private static IEnumerable<string> SplitArrays(IEnumerable<string> values) => values.SelectMany(SplitArray);
 
-    private static IEnumerable<string> SplitArray(string value)
+    /// <summary>The items of one PowerShell array word ("bin,global.json"); a brace word past the cap stays whole too.</summary>
+    public static IEnumerable<string> SplitArray(string value)
     {
         if (!value.Contains(',', StringComparison.Ordinal))
         {

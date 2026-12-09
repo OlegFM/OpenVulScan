@@ -132,7 +132,7 @@ internal static partial class ShellCommandGuard
         // The producer is read only where it matters (a cap breach is uncheckable).
         bool ListsItems() => producer is not null && pipeline.ItemsOf(producer) is not null;
         if (args.Exists(IsPipelineItem)
-            && CheckItemWriter(name, args, ListsItems() ? [.. pipeline.ForEachProducers, producer!] : pipeline.ForEachProducers, pipeline, cwd, context)
+            && CheckItemWriter(name, args, ListsItems() ? [.. pipeline.ScriptBlockProducers, producer!] : pipeline.ScriptBlockProducers, pipeline, cwd, context)
                 is { } itemDecision)
         {
             return itemDecision;

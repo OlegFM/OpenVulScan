@@ -261,6 +261,28 @@ public sealed class ShellCommandGuardParkedTests
         ("gci src -r | % Name", "", false),
         ("Get-Content a.txt | % { $_.Trim() }", "", false),
 
+        // Final review B1: a member of a Get-ChildItem item counts as a write only when it is a write method
+        ("gci | % Name", "", false),
+        ("Get-ChildItem | ForEach-Object Name", "", false),
+        ("ls | % { $_.Name.ToUpper() }", "", false),
+        ("gci | % { $_.LastWriteTime.ToString('s') }", "", false),
+        ("Get-ChildItem -Recurse -File | ForEach-Object { $_.FullName.Substring(2) }", "", false),
+        ("gci global.json | % { $_.MoveTo('x') }", "", true),
+
+        // Final review B2: ${_} and ${PSItem} name the item too
+        ("gci *.json | % { Remove-Item ${_} }", "", true),
+        ("gci *.json | % { ${_}.Delete() }", "", true),
+        ("gci *.json | % { Remove-Item ${PSItem} }", "", true),
+
+        // Final review T22: a writer on $_ in any script-block stage acts on that stage's producer
+        ("gci global.json | ? { Remove-Item $_ }", "", true),
+        ("gci global.json | Sort-Object { Remove-Item $_ }", "", true),
+        ("gci global.json | where { Remove-Item $_ }", "", true),
+        ("gci global.json | group { Remove-Item $_ }", "", true),
+        ("gci global.json | Select-Object { Remove-Item $_ }", "", true),
+        ("gci *.cs | ? { $_.Length -gt 0 } | % { $_.Name }", "", false),
+        ("gci *.cs | ? { Remove-Item $_ }", "", false),
+
         // R87 M2: xargs running a command string, whatever its flags
         ("echo x | xargs -0I{} sh -c '{}'", "", true),
         ("echo x | xargs -rI{} bash -c '{}'", "", true),
@@ -297,6 +319,17 @@ public sealed class ShellCommandGuardParkedTests
         var command = "Set-Content -Path out.txt -Value " + string.Join(", ", Enumerable.Range(0, 80_000).Select(i => "f" + i));
 
         Assert.Null(ShellCommandGuard.Evaluate(command, ShellCommandGuardTests.ContextAt(string.Empty)));
+    }
+
+    [Fact]
+    public void ManyScriptBlockStagesAreUncheckable()
+    {
+        // Final review B6: stages times $_ writers is the cost of a line; more than 64 stages are denied up front.
+        var context = ShellCommandGuardTests.ContextAt(string.Empty);
+        string Line(int stages) => "gci *.cs" + string.Concat(Enumerable.Range(0, stages).Select(i => $" | % {{ Write-Host {i} }}"));
+
+        Assert.Null(ShellCommandGuard.Evaluate(Line(64), context));
+        Assert.NotNull(ShellCommandGuard.Evaluate(Line(65), context));
     }
 
     [Fact]

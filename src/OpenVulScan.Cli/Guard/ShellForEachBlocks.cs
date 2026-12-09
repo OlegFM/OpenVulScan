@@ -19,6 +19,16 @@ internal static partial class ShellCommandGuard
         "CreateSubdirectory", "CreateAsSymbolicLink", "SetAccessControl",
     };
 
+    // T22: every stage that takes a script block can run a writer on $_ (Where-Object, Sort-Object, ...).
+    private static readonly HashSet<string> s_scriptBlockStages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "foreach-object", "%", "foreach", "where-object", "?", "where", "sort-object", "sort", "group-object", "group",
+        "select-object", "select", "switch",
+    };
+
+    // B6: the cost of a line grows with its script-block stages times its $_ writers.
+    private const int MaxScriptBlockProducers = 64;
+
     /// <summary>
     /// What one command line tells the guard about its pipeline items (R87). The scanner ends commands at ";", newlines,
     /// "&amp;&amp;", "&amp;" and "(" inside a script block, so a writer of a ForEach-Object block may stand alone: the producers
@@ -38,9 +48,13 @@ internal static partial class ShellCommandGuard
                 GuardDeadline.Check();
                 var words = WithoutRedirections(command);
                 var program = ShellTokenizer.FindProgram(words);
-                if (program < words.Count && s_forEachNames.Contains(StageName(words[program])) && seen.Add(producer))
+                if (program < words.Count && s_scriptBlockStages.Contains(StageName(words[program])) && seen.Add(producer))
                 {
-                    ForEachProducers.Add(producer);
+                    ScriptBlockProducers.Add(producer);
+                    if (ScriptBlockProducers.Count > MaxScriptBlockProducers)
+                    {
+                        throw new ShellUncheckableException("the guard cannot check a line with so many script-block pipeline stages");
+                    }
                 }
             }
 
@@ -48,8 +62,8 @@ internal static partial class ShellCommandGuard
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
 
-        /// <summary>The stage feeding each piped ForEach-Object stage of the line, once each.</summary>
-        public List<IReadOnlyList<string>> ForEachProducers { get; } = [];
+        /// <summary>The stage feeding each piped script-block stage (ForEach-Object, Where-Object, ...) of the line, once each.</summary>
+        public List<IReadOnlyList<string>> ScriptBlockProducers { get; } = [];
 
         /// <summary>"$_.Delete()", "$PSItem.Name.ToUpper()", "($_).MoveTo(...)": the methods called on the pipeline item.</summary>
         public HashSet<string> ItemMethods { get; }
@@ -75,7 +89,7 @@ internal static partial class ShellCommandGuard
 
         // Each match starts at a "$" and its member chain holds none, so matching stays linear; a timeout fails closed (the
         // guard denies what throws).
-        [GeneratedRegex(@"\$(?:_|PSItem)\)?(?:\.\w+)*\.(?<method>\w+)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
+        [GeneratedRegex(@"\$(?:_|PSItem|\{_\}|\{PSItem\})\)?(?:\.\w+)*\.(?<method>\w+)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
         private static partial Regex ItemMethodCall();
     }
 
@@ -105,7 +119,11 @@ internal static partial class ShellCommandGuard
         var member = attached ? null : MemberName(args);
         var callsMember = pipeline.ItemMethods.Count > 0 || member is not null;
         var writes = pipeline.ItemMethods.Overlaps(s_itemWriteMethods) || (member is not null && s_itemWriteMethods.Contains(member));
-        if (callsMember && (writes || pipeline.ItemsOf(producer) is not null) && pipeline.Items(producer).GuardedWhenWritten(cwd, context))
+
+        // B1: a Get-ChildItem / Get-Item item is a FileSystemInfo, whose members mostly read ("% Name", "$_.Name.ToUpper()");
+        // only its write methods (and Replace, FileInfo.Replace) count.
+        var replaces = pipeline.ItemMethods.Contains("Replace") || string.Equals(member, "Replace", StringComparison.OrdinalIgnoreCase);
+        if (callsMember && (writes || (replaces && pipeline.ItemsOf(producer) is not null)) && pipeline.Items(producer).GuardedWhenWritten(cwd, context))
         {
             return s_protectedWrite;
         }
@@ -202,7 +220,8 @@ internal static partial class ShellCommandGuard
 
     // $_, $_.FullName, $PSItem, "$($_.FullName)": the current pipeline item.
     private static bool IsPipelineItem(string word) =>
-        word.Contains("$_", StringComparison.Ordinal) || word.Contains("$PSItem", StringComparison.OrdinalIgnoreCase);
+        word.Contains("$_", StringComparison.Ordinal) || word.Contains("${_}", StringComparison.Ordinal)
+        || word.Contains("$PSItem", StringComparison.OrdinalIgnoreCase) || word.Contains("${PSItem}", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Item 7, M2: when the command xargs builds runs a command string (sh -c, pwsh -Command, eval, cmd /c), its input

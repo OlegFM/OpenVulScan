@@ -412,9 +412,10 @@ internal static partial class ShellWriteTargets
                 continue;
             }
 
+            // "-Name: value" (T19): the value is the next word, except for a switch, whose next word stays a path.
             var colon = arg.IndexOf(':', StringComparison.Ordinal);
             var kind = ResolvePowerShellParameter(colon < 0 ? arg[1..] : arg[1..colon]);
-            var value = colon < 0 ? null : arg[(colon + 1)..];
+            var value = colon < 0 || colon == arg.Length - 1 ? null : arg[(colon + 1)..];
             if (kind is null)
             {
                 ambiguous = true;

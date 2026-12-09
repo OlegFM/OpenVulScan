@@ -225,6 +225,66 @@ public sealed class ShellCommandGuardParkedTests
         ("echo x | xargs -I{} eval {}", "", true),
         ("find . -name '*.tmp' | xargs -I{} rm {}", "", false),
         ("echo x | xargs -I{} echo {}", "", false),
+
+        // R87 I-1: the scanner ends commands at ; newline && & ( inside a block, so a $_ writer may stand alone: it is
+        // checked against the producer of every ForEach-Object stage of the line (none: uncheckable)
+        ("gci *.json | % { Write-Host $_; Remove-Item $_ }", "", true),
+        ("gci *.json | % {\nRemove-Item $_\n}", "", true),
+        ("gci *.json | % { Write-Host $_\nRemove-Item $_ }", "", true),
+        ("gci *.json | % { Write-Host ok && Remove-Item $_ }", "", true),
+        ("gci *.json | % { & Remove-Item $_ }", "", true),
+        ("gci *.json | % { if ($_.Name -ne 'package.json') { Remove-Item $_ } }", "", true),
+        ("gci *.json | % { (Get-Content $_) -replace 'a','b' | Set-Content $_ }", "", true),
+        ("gci src | % { Write-Host $_ } ; gci *.json | % { Write-Host $_; Remove-Item $_ }", "", true),
+        ("Get-Content list.txt | % { Write-Host $_; Remove-Item $_ }", "", true),
+        ("Remove-Item $_", "", true),
+        ("gci -Recurse *.cs | % { (Get-Content $_) -replace 'a','b' | Set-Content $_ }", "", false),
+        ("gci src -r -Filter *.tmp | % { Write-Host $_; Remove-Item $_ }", "", false),
+        ("gci src -r -Filter *.tmp | % { if ($_.Length -eq 0) { Remove-Item $_ } }", "", false),
+        ("gci *.json | % { Write-Host $_; Add-Content log.txt $_ }", "", false),
+
+        // R87 M1: $_ as a destination or new name writes the items
+        ("gci *.json | % { Copy-Item ../tpl/x.json $_ }", "", true),
+        ("gci *.json | ForEach-Object { Copy-Item -Path ../tpl/x.json -Destination $_.FullName -Force }", "", true),
+        ("gci *.json | % { Move-Item ../tpl/x.json $_ -Force }", "", true),
+        ("gci src -r -Filter *.cs | % { Copy-Item ../hdr.txt $_ }", "", false),
+        ("gci ../tpl/global.json | % { cp $_ . }", "", true), // the item takes the place of $_, not the end of the line
+        ("gci ../tpl/*.json | % { cp $_ . }", "", true),
+        ("gci *.json | % { Copy-Item $_ backup/ }", "", false),
+
+        // R87 T18: a method called on $_ or a member named by ForEach-Object acts on the items
+        ("gci global.json | % { $_.Delete() }", "", true),
+        ("gci global.json | % Delete", "", true),
+        ("gci global.json | ForEach-Object -MemberName Delete", "", true),
+        ("gci *.json | Sort-Object | % { $_.Delete() }", "", true),
+        ("gci *.cs | % { $_.Name.ToUpper() }", "", false),
+        ("gci src -r | % Name", "", false),
+        ("Get-Content a.txt | % { $_.Trim() }", "", false),
+
+        // R87 M2: xargs running a command string, whatever its flags
+        ("echo x | xargs -0I{} sh -c '{}'", "", true),
+        ("echo x | xargs -rI{} bash -c '{}'", "", true),
+        ("echo x | xargs sh -c 'x'", "", true),
+
+        // R87 T19: "-Param: value" takes the next word; an unclear binding checks the producer
+        ("gci global.json | Remove-Item -ErrorAction: SilentlyContinue", "", true),
+        ("ls global.json | rm -Zz: SilentlyContinue", "", true),
+        ("gci *.tmp | Remove-Item -ErrorAction: SilentlyContinue", "", false),
+
+        // R87 M3: a piped Rename-Item / Move-Item checks its producer only when that lists items
+        ("yes | mv -i a.txt b.txt", "", false),
+        ("echo y | mv a.txt b.txt", "", false),
+
+        // R87 M4: a recursive literal leaf is also looked for at every depth below its parent
+        ("gci -Recurse pre-commit | Remove-Item", "", true),
+        ("gci -r husky.sh | ri", "", true),
+        ("gci -r -Force HEAD | ri", "", true),
+        ("gci -Recurse bin | Remove-Item -Recurse -Force", "", false),
+        ("gci -r -Directory bin,obj | ri -r -fo", "", false),
+
+        // R87 M5: a static parameter beats a provider (dynamic) one on a prefix tie: -fi is -Filter, -f stays ambiguous
+        ("gci -r -fi *.bak | ri", "", false),
+        ("gci -r -f *.bak | ri", "", true),
     ];
 
     [Fact]
@@ -237,6 +297,23 @@ public sealed class ShellCommandGuardParkedTests
         var command = "Set-Content -Path out.txt -Value " + string.Join(", ", Enumerable.Range(0, 80_000).Select(i => "f" + i));
 
         Assert.Null(ShellCommandGuard.Evaluate(command, ShellCommandGuardTests.ContextAt(string.Empty)));
+    }
+
+    [Fact]
+    public void ForEachBlockReadsItsProducerOnce()
+    {
+        // R87 M6: thousands of $_ writers over a producer of thousands of words; reading the producer per writer was
+        // quadratic (42 KB: past the 2 s budget).
+        var producer = "gci -r" + string.Concat(Enumerable.Repeat(" a", 12_000));
+        var context = ShellCommandGuardTests.ContextAt(string.Empty);
+        foreach (var block in new[] { "ri $_ ", "cp $_ x " })
+        {
+            var command = producer + " | % { " + string.Concat(Enumerable.Repeat(block, 3_000)) + "}";
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+
+            Assert.Null(ShellCommandGuard.Evaluate(command, context, TimeSpan.FromSeconds(30)));
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"{block}: {watch.Elapsed}");
+        }
     }
 
     [Fact]

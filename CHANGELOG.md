@@ -32,13 +32,17 @@ All notable changes to this project are documented in this file. The format is b
   are checked: a `{` or `}` in argument position, glued script blocks (`%{ … }`,
   `ForEach-Object{ … }`), `a, b` arrays (with and without joining, since a quoted `'x,'` looks the
   same) and Unicode dashes. A PowerShell writer fed by a pipe without a source path of its own
-  (`rm -ea 0`, `Rename-Item -NewName x`; a piped Rename-Item or Move-Item always) is checked against
-  the items `Get-ChildItem`/`Get-Item` list (path arrays, `-Filter`/`-Include`, `-Recurse` with a
-  wildcard leaf as the pattern at every depth; more than 64 listings are uncheckable), as is a
-  `ForEach-Object { Remove-Item $_ }` block; any other producer, and a writer whose path is not a
-  plain word (`Remove-Item ('global.json')`), is denied as uncheckable. `xargs` anywhere in the
-  wrapper chain (`sudo xargs rm`) gets the piped words, and `xargs -I` into `sh -c`/`eval` is
-  uncheckable. A brace expansion
+  (`rm -ea 0`, `rm -ErrorAction: x`, `Rename-Item -NewName x`; a Rename-Item or Move-Item piped from
+  `Get-ChildItem`/`Get-Item` always) is checked against the items `Get-ChildItem`/`Get-Item` list
+  (path arrays, `-Filter`/`-Include` (`-fi` is `-Filter`), `-Recurse` with the leaf as the pattern
+  at every depth; more than 64 listings are uncheckable). So is a writer with `$_` in a path,
+  source or destination, in any statement of a `ForEach-Object` block (it is checked against every
+  `ForEach-Object` stage on the line, and with no such stage it is uncheckable), and a method or
+  member called on `$_` (`% { $_.Delete() }`, `% Delete`; past another producer only a
+  `FileSystemInfo` method that writes counts); any other producer, and a writer whose
+  path is not a plain word (`Remove-Item ('global.json')`), is denied as uncheckable. `xargs`
+  anywhere in the wrapper chain (`sudo xargs rm`) gets the piped words, and `xargs` into
+  `sh -c`/`eval` is uncheckable whatever its flags. A brace expansion
   past 64 alternatives is denied unless the word is plain data; `\??\` paths are read as `\\?\`
   (so `\??\UNC\localhost\c$\…` is `c:\…`), and the admin share of any other host, other `??`
   segments and other device paths are denied as uncheckable.

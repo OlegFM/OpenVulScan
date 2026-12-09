@@ -118,7 +118,7 @@ internal static partial class ShellCommandGuard
         var previous = GuardDeadline.Start(budget);
         try
         {
-            return EvaluateCommands(ShellTokenizer.SplitCommands(commandLine), context);
+            return EvaluateCommands(ShellTokenizer.SplitCommands(commandLine), commandLine, context);
         }
         catch (ShellUncheckableException ex)
         {
@@ -136,14 +136,15 @@ internal static partial class ShellCommandGuard
         }
     }
 
-    private static GuardDecision? EvaluateCommands(ShellCommandLine line, GuardContext context)
+    private static GuardDecision? EvaluateCommands(ShellCommandLine line, string commandLine, GuardContext context)
     {
         var cwd = context.Cwd;
+        var pipeline = new PipelineScope(line, commandLine);
         foreach (var command in line.Commands)
         {
             GuardDeadline.Check();
             var producer = line.Producers.GetValueOrDefault(command);
-            var decision = EvaluateCommand(command, ref cwd, context, line.OverCapWords, producer);
+            var decision = EvaluateCommand(command, ref cwd, context, line.OverCapWords, producer, pipeline);
             if (decision is not null)
             {
                 return decision;
@@ -154,7 +155,12 @@ internal static partial class ShellCommandGuard
     }
 
     private static GuardDecision? EvaluateCommand(
-        IReadOnlyList<string> tokens, ref string cwd, GuardContext context, IReadOnlySet<string> overCapWords, IReadOnlyList<string>? producer)
+        IReadOnlyList<string> tokens,
+        ref string cwd,
+        GuardContext context,
+        IReadOnlySet<string> overCapWords,
+        IReadOnlyList<string>? producer,
+        PipelineScope pipeline)
     {
         // Redirection targets are writes (each distinct one checked once); the rest are the command's words.
         var words = new List<string>(tokens.Count);
@@ -226,7 +232,7 @@ internal static partial class ShellCommandGuard
             return EvaluateOvs(name, args);
         }
 
-        return EvaluatePipelinePaths(name, args, words, program, producer, cwd, context) ?? EvaluateOther(name, args, cwd, context);
+        return EvaluatePipelinePaths(name, args, words, program, producer, pipeline, cwd, context) ?? EvaluateOther(name, args, cwd, context);
     }
 
     // ---- environment ------------------------------------------------------------------------------------------

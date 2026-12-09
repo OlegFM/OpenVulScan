@@ -530,16 +530,80 @@ public sealed class PolicyCheckerTests
             "<Project Sdk=\"MSTest.Sdk/3.6.0;MSBuild.Sdk.Extras/3.0.44\">",
             "  <Sdk Name=\"Aspire.AppHost.Sdk\" Version=\"9.0.0\" />",
             "  <Import Project=\"Sdk.targets\" Sdk=\"Custom.Build.Sdk/1.0.0\" />",
+            "  <Import Project=\"Sdk.targets\" Sdk=\"Win.Sdk\" Condition=\"'$(OS)' == 'Windows_NT'\" />",
             "</Project>");
 
-        // Versions bumped, the list reordered (and re-cased), one SDK moved to an Import, one removed.
+        // Versions bumped, the list reordered (and re-cased), one Import removed; the conditioned Import is untouched.
+        // (Moving a name into an added <Import Sdk> is no longer allowed: ImportWithKnownSdkNameIsViolation, R48.)
         var bumped = Lines(
             "<Project Sdk=\"msbuild.sdk.extras/3.0.45; MSTest.Sdk/3.7.0\">",
             "  <Sdk Name=\"Aspire.AppHost.Sdk\" Version=\"9.1.0\" />",
-            "  <Import Project=\"Sdk.props\" Sdk=\"Aspire.AppHost.Sdk/9.1.0\" />",
+            "  <Import Project=\"Sdk.targets\" Sdk=\"Win.Sdk\" Condition=\"'$(OS)' == 'Windows_NT'\" />",
             "</Project>");
 
-        Assert.Empty(Check(Change("src/App/App.csproj", old, bumped, added: [1, 2, 3], removed: [1, 2, 3])));
+        Assert.Empty(Check(Change("src/App/App.csproj", old, bumped, added: [1, 2], removed: [1, 2, 3])));
+    }
+
+    [Fact]
+    public void ActivatingConditionedSdkImportIsViolation()
+    {
+        // Ruling R47: a name is known only from an old SDK that is surely in effect (parsed, no Condition up the tree).
+        var conditioned = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <Import Project=\"Sdk.targets\" Sdk=\"X.Sdk\" Condition=\"false\" />",
+            "</Project>");
+        var unconditioned = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <Import Project=\"Sdk.targets\" Sdk=\"X.Sdk\" />", "</Project>");
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2)),
+            Summary(Check(Change("src/App/App.csproj", conditioned, unconditioned, added: [2], removed: [2]))));
+
+        // The Condition sits on an ancestor: the Import line itself is unchanged.
+        var group = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ImportGroup Condition=\"false\">",
+            "    <Import Project=\"Sdk.targets\" Sdk=\"X.Sdk\" />", "  </ImportGroup>", "</Project>");
+        var ungrouped = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ImportGroup>", "    <Import Project=\"Sdk.targets\" Sdk=\"X.Sdk\" />",
+            "  </ImportGroup>", "</Project>");
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 3)),
+            Summary(Check(Change("src/App/App.csproj", group, ungrouped, added: [2], removed: [2]))));
+
+        // A name known only from a dormant Import is new to <Project Sdk>; the untouched Import itself still passes.
+        var promoted = Lines(
+            "<Project Sdk=\"X.Sdk\">", "  <Import Project=\"Sdk.targets\" Sdk=\"X.Sdk\" Condition=\"false\" />", "</Project>");
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 1)),
+            Summary(Check(Change("src/App/App.csproj", conditioned, promoted, added: [1], removed: [1]))));
+
+        // A name the old side shows only through the regex fallback (unparsable XML) is not known either.
+        var unparsable = Lines("<Project Sdk=\"X.Sdk/1.0.0\">", "  <PropertyGroup>");
+        var repaired = Lines("<Project Sdk=\"X.Sdk/2.0.0\">", "  <PropertyGroup>", "  </PropertyGroup>", "</Project>");
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 1)),
+            Summary(Check(Change("src/App/App.csproj", unparsable, repaired, added: [1, 3, 4], removed: [1]))));
+    }
+
+    [Fact]
+    public void ImportWithKnownSdkNameIsViolation()
+    {
+        // Ruling R48: an added <Import Sdk> gets no name allowance; its Project names a file inside that SDK.
+        var old = Lines("<Project Sdk=\"MSTest.Sdk/3.6.0\">", "  <Import Project=\"Sdk.targets\" Sdk=\"Win.Sdk/1.0.0\" />", "</Project>");
+        var edited = Lines(
+            "<Project Sdk=\"MSTest.Sdk/3.6.0\">",
+            "  <Import Project=\"Sdk.targets\" Sdk=\"Win.Sdk/1.1.0\" />",
+            "  <Import Project=\"Other.targets\" Sdk=\"MSTest.Sdk\" />",
+            "  <Import Project=\"Sdk.targets\" Sdk=\"Microsoft.NET.Sdk\" />",
+            "</Project>");
+
+        var violations = Check(Change("src/App/App.csproj", old, edited, added: [2, 3, 4], removed: [2]));
+
+        // A version bump on an <Import Sdk> line is an added Import too; the Microsoft allowlist still passes.
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2),
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 3)),
+            Summary(violations));
+        Assert.EndsWith(": MSTest.Sdk", violations[1].Detail, StringComparison.Ordinal);
     }
 
     [Fact]

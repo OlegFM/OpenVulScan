@@ -123,25 +123,34 @@ internal static partial class PolicyChecker
     };
 
     /// <summary>
-    /// Ruling R44: an MSBuild SDK not on the allowlist (R46) whose name the file's old side lacks. Names
-    /// compare without versions and case, so a version bump, a reorder, a move within the file or a removal passes.
-    /// Each new name is reported once, at its first line.
+    /// MSBuild SDKs not on the allowlist (R46). Ruling R44: a <c>&lt;Project Sdk&gt;</c> or <c>&lt;Sdk Name&gt;</c> passes
+    /// when the file's old side already had its name (without version, any case), so a version bump, a reorder or a
+    /// removal passes; each new name is reported once, at its first line. Ruling R47: a name is known only from an
+    /// old SDK surely in effect: parsed XML, no <c>Condition</c> on its element or any ancestor. Ruling R48: an
+    /// <c>&lt;Import Sdk&gt;</c> gets no name allowance (see <see cref="ImportUnchanged"/>).
     /// </summary>
     private static void CheckSdkNames(FileContext context, List<PolicyViolation> violations)
     {
         var known = context.OldMarkers
-            .Where(m => m.Kind == SilencingKind.SdkReference)
+            .Where(m => m.Kind == SilencingKind.SdkReference && m.Condition is { Length: 0 })
             .Select(m => m.Text)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var marker in context.NewMarkers)
         {
-            if (marker.Kind != SilencingKind.SdkReference || !known.Add(marker.Text))
+            if (marker.Kind != SilencingKind.SdkReference)
             {
                 continue;
             }
 
-            if (context.BroughtByOtherParent(p => context.OtherMarkers(p).Any(m =>
-                    m.Kind == SilencingKind.SdkReference && string.Equals(m.Text, marker.Text, StringComparison.OrdinalIgnoreCase))))
+            var allowed = marker.OnImport
+                ? ImportUnchanged(context, marker)
+                : known.Contains(marker.Text) || !reported.Add(marker.Text);
+            if (allowed
+                || context.BroughtByOtherParent(p => context.OtherMarkers(p).Any(m =>
+                    m.Kind == SilencingKind.SdkReference
+                    && m.OnImport == marker.OnImport
+                    && string.Equals(m.Text, marker.Text, StringComparison.OrdinalIgnoreCase))))
             {
                 continue;
             }
@@ -150,6 +159,33 @@ internal static partial class PolicyChecker
                 PolicyViolationKind.SilencingRouteAdded, context.Path, marker.Line, $"{Describe(marker.Kind)} added: {marker.Text}"));
         }
     }
+
+    /// <summary>
+    /// An <c>&lt;Import Sdk&gt;</c> on unchanged lines whose old lines held the same import: same SDK name and the same
+    /// <c>Condition</c> chain, read from parsed XML. An added, retargeted, re-versioned, moved or re-conditioned one
+    /// is new (rulings R47, R48).
+    /// </summary>
+    private static bool ImportUnchanged(FileContext context, SilencingMarker marker)
+    {
+        if (Touches(marker, context.File.AddedLines))
+        {
+            return false;
+        }
+
+        var oldLines = MappedOldLines(context, marker);
+        return context.OldMarkers.Any(m => m.Kind == SilencingKind.SdkReference
+            && m.OnImport
+            && m.Condition is not null
+            && string.Equals(m.Condition, marker.Condition, StringComparison.Ordinal)
+            && string.Equals(m.Text, marker.Text, StringComparison.Ordinal)
+            && Enumerable.Range(m.Line, m.EndLine - m.Line + 1).Any(oldLines.Contains));
+    }
+
+    /// <summary>The old lines of a new marker's unchanged lines (0 for an added line).</summary>
+    private static HashSet<int> MappedOldLines(FileContext context, SilencingMarker marker) =>
+        Enumerable.Range(marker.Line, marker.EndLine - marker.Line + 1)
+            .Select(line => context.NewToOld.TryGetValue(line, out var oldLine) ? oldLine : 0)
+            .ToHashSet();
 
     /// <summary>Suppressions, <c>&lt;auto-generated</c> markers and compile exclusions on added lines.</summary>
     private static void CheckAddedMarkers(FileContext context, List<PolicyViolation> violations)
@@ -190,9 +226,7 @@ internal static partial class PolicyChecker
                 continue;
             }
 
-            var oldLines = Enumerable.Range(marker.Line, marker.EndLine - marker.Line + 1)
-                .Select(line => context.NewToOld.TryGetValue(line, out var oldLine) ? oldLine : 0)
-                .ToHashSet();
+            var oldLines = MappedOldLines(context, marker);
             if (context.OldMarkers.Any(m => m.Kind == marker.Kind
                     && string.Equals(m.Text, marker.Text, StringComparison.Ordinal)
                     && Enumerable.Range(m.Line, m.EndLine - m.Line + 1).Any(oldLines.Contains)))

@@ -51,6 +51,15 @@ internal sealed record SilencingMarker(SilencingKind Kind, int Line, int EndLine
 {
     /// <summary>The directive command as written (e.g. <c>disable-next-line</c>) for the ovs kinds; empty otherwise.</summary>
     public string Command { get; init; } = string.Empty;
+
+    /// <summary>
+    /// For <see cref="SilencingKind.SdkReference"/>: the <c>Condition</c> values of the element and its ancestors,
+    /// newline-joined (empty when there are none), or null when found by the regex fallback (ruling R47).
+    /// </summary>
+    public string? Condition { get; init; }
+
+    /// <summary>For <see cref="SilencingKind.SdkReference"/>: declared by an <c>&lt;Import Sdk&gt;</c> (ruling R48).</summary>
+    public bool OnImport { get; init; }
 }
 
 /// <summary>
@@ -387,9 +396,16 @@ internal static partial class SilencingScanner
                 : null;
             foreach (var attribute in element.Attributes().Where(a => sdkAttribute is not null && IsAttribute(a, sdkAttribute)))
             {
+                var condition = string.Join(
+                    '\n', element.AncestorsAndSelf().SelectMany(e => e.Attributes()).Where(a => IsAttribute(a, "Condition")).Select(a => a.Value));
                 foreach (var sdk in UntrustedSdkNames(attribute.Value))
                 {
-                    markers.Add(StartTagMarker(SilencingKind.SdkReference, element, lines) with { Text = sdk });
+                    markers.Add(StartTagMarker(SilencingKind.SdkReference, element, lines) with
+                    {
+                        Text = sdk,
+                        Condition = condition,
+                        OnImport = isImport,
+                    });
                 }
             }
         }
@@ -429,9 +445,10 @@ internal static partial class SilencingScanner
 
         foreach (Match match in SdkAttributeTag().Matches(text).Concat(SdkElementTag().Matches(text)))
         {
+            var onImport = match.Groups["element"].Value.Equals("Import", StringComparison.OrdinalIgnoreCase);
             foreach (var sdk in UntrustedSdkNames(match.Groups["value"].Value))
             {
-                markers.Add(MatchMarker(SilencingKind.SdkReference, match, lines) with { Text = sdk });
+                markers.Add(MatchMarker(SilencingKind.SdkReference, match, lines) with { Text = sdk, OnImport = onImport });
             }
         }
 
@@ -687,7 +704,7 @@ internal static partial class SilencingScanner
     private static partial Regex ImportTag();
 
     [GeneratedRegex(
-        @"<(?:[\w.-]+:)?(?:Project|Import)\b[^>]*?\sSdk\s*=\s*(?:""(?<value>[^""]*)""|'(?<value>[^']*)')",
+        @"<(?:[\w.-]+:)?(?<element>Project|Import)\b[^>]*?\sSdk\s*=\s*(?:""(?<value>[^""]*)""|'(?<value>[^']*)')",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SdkAttributeTag();
 

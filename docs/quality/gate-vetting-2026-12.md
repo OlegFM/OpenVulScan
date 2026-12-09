@@ -126,9 +126,9 @@ Priority 2 unless noted. Minimal repros and root causes are in the bead descript
 
 ## 6. Checkpoint H1
 
-- Approved allow-list: _pending_
-- Approved exclude: _pending_
-- Approved on: _pending_
+- Approved allow-list: `V3004` (as proposed in section 3, including the flagged inactive-`#if` risk)
+- Approved exclude: `tests/OpenVulScan.Rules.Tests/TestData/**`
+- Approved on: 2026-12-09 by the project owner
 
 ## Appendix: every triage row (165)
 

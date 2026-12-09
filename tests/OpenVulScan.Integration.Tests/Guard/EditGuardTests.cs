@@ -352,11 +352,65 @@ public sealed class EditGuardTests
             return;
         }
 
+        // No ".git" segment in the hooks path: only the short-name alias check can deny it.
         var main = Path.GetFullPath("/main");
-        var context = new GuardContext(s_root, s_root, ".openvulscan/baseline.tsv", Path.Combine(main, ".git", "hooks"));
-        var input = Input(new { file_path = main[..3] + @"MAIN~1\.git\hooks\pre-push", content = "x" });
+        var context = new GuardContext(s_root, s_root, ".openvulscan/baseline.tsv", Path.Combine(main, "githooks"));
+        var input = Input(new { file_path = main[..3] + @"MAIN~1\githooks\pre-push", content = "x" });
 
         Assert.NotNull(EditGuard.Evaluate("Write", input, context, _ => null));
+    }
+
+    [Fact]
+    public void DevicePrefixProjectWithEscapingCompileItemIsDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Three ".." from src/App climb above the root; measured from the device path's own depth they would not.
+        var input = Input(new
+        {
+            file_path = @"\\?\" + s_root + @"\src\App\App.csproj",
+            content = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup><Compile Include=\"..\\..\\..\\Outside.cs\" /></ItemGroup>\n</Project>\n",
+        });
+
+        Assert.NotNull(EditGuard.Evaluate("Write", input, s_context, _ => null));
+    }
+
+    [Fact]
+    public void NtObjectPrefixAndLoneDriveSegmentsAreDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        foreach (var path in new[] { @"\??\" + s_root + @"\global.json", s_root + @"\src\C:\A.cs" })
+        {
+            Assert.True(EditGuard.Evaluate("Write", Input(new { file_path = path, content = "{}" }), s_context, _ => null) is not null, path);
+        }
+    }
+
+    [Fact]
+    public void AdminSharesOfAnyHostAreDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var rest = s_root[3..];
+        foreach (var path in new[]
+        {
+            @"\\myhost.example.com\" + s_root[0] + "$\\" + rest + @"\global.json",
+            @"\\10.0.0.5\c$\temp\A.cs",
+            @"\\127.0.0.2\" + s_root[0] + "$\\" + rest + @"\.openvulscan.json",
+            @"\\?\UNC\server\d$\x\global.json",
+        })
+        {
+            Assert.True(EditGuard.Evaluate("Write", Input(new { file_path = path, content = "{}" }), s_context, _ => null) is not null, path);
+        }
     }
 
     [Fact]

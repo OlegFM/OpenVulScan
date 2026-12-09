@@ -7,10 +7,11 @@ namespace OpenVulScan;
 /// Splits a shell command line (bash, PowerShell or cmd flavoured) into simple commands of words. It is a
 /// deliberately small scanner, not a shell: quotes (also <c>$'...'</c> with its escapes decoded), a few backslash
 /// escapes, command separators, redirections (<c>&gt; &gt;&gt; &gt;| &amp;&gt; &gt;&amp;file</c>), heredocs (bodies are
-/// data unless a shell reads them), command substitution (<c>$(...)</c> and backticks become commands of their own), and
-/// the command lines run from strings (ShellNestedScripts.cs) or by wrappers (ShellWrappers.cs). Unquoted braces expand
-/// as in bash (ShellBraces.cs); a standalone <c>{</c> or <c>}</c> separates commands (bash groups, PowerShell script
-/// blocks). <c>x | xargs y</c> also yields <c>y</c> with the words of <c>x</c>. A quoted <c>&gt;</c> word is
+/// data unless a shell reads them, ShellHeredocs.cs), command substitution (<c>$(...)</c> and backticks become commands
+/// of their own), and the command lines run from strings (ShellNestedScripts.cs) or by wrappers (ShellWrappers.cs).
+/// Unquoted braces expand as in bash (ShellBraces.cs). A <c>{</c> or <c>}</c> that is not a group of its word is read
+/// both ways: bash keeps it literal, PowerShell ends a command there (script blocks); both readings are emitted
+/// (ShellWords.cs). <c>x | xargs y</c> also yields <c>y</c> with the words of <c>x</c>. A quoted <c>&gt;</c> word is
 /// indistinguishable from a redirection (a harmless over-approximation).
 /// </summary>
 internal static partial class ShellTokenizer
@@ -22,21 +23,26 @@ internal static partial class ShellTokenizer
 
     private static readonly SearchValues<char> s_wordEnd = SearchValues.Create(" \t\r\n;|&<>()");
 
+    // xargs splits its input into arguments at these.
+    private static readonly char[] s_blanks = [' ', '\t', '\n', '\r'];
+
     // Words after which "((" opens arithmetic rather than two subshells.
     private static readonly HashSet<string> s_compoundKeywords = new(StringComparer.Ordinal)
     {
         "if", "elif", "while", "until", "then", "do", "else", "!", "{", "time",
     };
 
-    // declare -i / typeset -i / local -i: the values may be arithmetic.
-    private static readonly HashSet<string> s_integerDeclarers = new(StringComparer.Ordinal) { "declare", "typeset", "local" };
+    // let / declare -i / typeset -i / local -i as the program: the values may be arithmetic.
+    private static readonly HashSet<string> s_integerDeclarers = new(StringComparer.Ordinal) { "let", "declare", "typeset", "local" };
 
-    public static IReadOnlyList<IReadOnlyList<string>> SplitCommands(string commandLine)
+    /// <summary>The simple commands of <paramref name="commandLine"/> and the words left as typed past the brace cap.</summary>
+    public static ShellCommandLine SplitCommands(string commandLine)
     {
         ArgumentNullException.ThrowIfNull(commandLine);
         var commands = new List<IReadOnlyList<string>>();
-        new Scanner(commandLine, commands, 0).ScanCommands(untilCloseParen: false);
-        return commands;
+        var overCapWords = new HashSet<string>(StringComparer.Ordinal);
+        new Scanner(commandLine, commands, overCapWords, 0).ScanCommands(untilCloseParen: false);
+        return new ShellCommandLine(commands, overCapWords);
     }
 
     /// <summary>File name of a program token without directories and a trailing <c>.exe</c>.</summary>
@@ -60,8 +66,11 @@ internal static partial class ShellTokenizer
         return word.AsSpan(0, equals).IndexOfAnyExcept(s_nameChars) < 0;
     }
 
-    /// <summary>One pass over the text; nested scanners share the output list and continue at their own position.</summary>
-    private sealed partial class Scanner(string text, List<IReadOnlyList<string>> commands, int depth)
+    /// <summary>
+    /// One pass over the text; nested scanners share the output (commands and over-cap words) and continue at their own
+    /// position.
+    /// </summary>
+    private sealed partial class Scanner(string text, List<IReadOnlyList<string>> commands, HashSet<string> overCapWords, int depth)
     {
         private readonly List<string> _words = [];
         private readonly StringBuilder _word = new();
@@ -73,8 +82,9 @@ internal static partial class ShellTokenizer
         // Where the current word has an unquoted "{", "}" or ",": only those take part in brace expansion.
         private readonly List<int> _activeAt = [];
 
-        // Words of the current command left as typed because they expand past the brace cap.
-        private readonly HashSet<string> _overCapWords = new(StringComparer.Ordinal);
+        // The joined (bash) reading of the current simple command: its words without the script-block splits.
+        private readonly List<string> _joined = [];
+        private readonly List<int> _joinedHereStringAt = [];
 
         private bool _inWord;
         private bool _pipedInto;
@@ -83,10 +93,18 @@ internal static partial class ShellTokenizer
         private int _arithmeticParens;
         private int _arithmeticBrackets;
 
-        // Facts about the words of the current command so far, kept as they are added (no rescans).
+        // Facts about the words of the current command (of the split reading) so far, kept as they are added.
         private bool _onlyKeywords = true;
         private bool _onlyAssignments = true;
+        private bool _beforeProgram = true;
         private bool _integerDeclarer;
+
+        // The same for the joined reading: whether a brace split happened inside it, whether it has a word other than a
+        // reserved word, whether it is all assignments, and whether a pipe feeds it.
+        private bool _braceSplit;
+        private bool _joinedHasProgram;
+        private bool _joinedOnlyAssignments = true;
+        private bool _joinedPipedInto;
 
         public int Position { get; private set; }
 
@@ -200,9 +218,10 @@ internal static partial class ShellTokenizer
                         ReadBackticks();
                         break;
                     case '<' when Peek(1) == '<' && Peek(2) == '<':
-                        // Here-string: its word is data fed to the command (see EndCommand).
+                        // Here-string: its word is data fed to the command (see EmitCommand), in either reading.
                         FlushWord();
                         _hereStringAt.Add(_words.Count);
+                        _joinedHereStringAt.Add(_joined.Count);
                         Position += 3;
                         break;
                     case '<' when Peek(1) == '<' && IsShift():
@@ -243,40 +262,77 @@ internal static partial class ShellTokenizer
             }
         }
 
-        // "<<" is a shift in $(( )), (( )), $[ ] and in the arguments of let and declare -i / typeset -i (bash may read
-        // a heredoc there; taking it as a shift scans the following lines, which is the safe side, so any let, declare,
-        // typeset or local word of the command counts).
+        // "<<" is a shift in $(( )), (( )), $[ ] and in the arguments of let and declare -i / typeset -i as the program
+        // (bash may read a heredoc there; taking it as a shift scans the following lines, which is the safe side, so any
+        // let, declare, typeset or local program counts; as an argument, "cat local <<'EOF'", it is a heredoc).
         private bool IsShift() => InArithmetic || _arithmeticParens > 0 || _arithmeticBrackets > 0 || _integerDeclarer;
 
-        // FlushWord and the brace handling of words: ShellWords.cs.
+        // A real separator (; & | newline ( ) or the end) ends the simple command: the split reading's last piece and,
+        // where a brace split happened inside the command, the joined reading are emitted (the joined one is the stage a
+        // pipe feeds on). FlushWord and the brace handling of words: ShellWords.cs.
         private void EndCommand(bool pipeNext)
         {
             FlushWord();
-            var hereStrings = TakeHereStrings();
-            var overCap = _overCapWords.Count > 0 ? _overCapWords.ToHashSet(StringComparer.Ordinal) : null;
-            _overCapWords.Clear();
-            (_onlyKeywords, _onlyAssignments, _integerDeclarer) = (true, true, false);
-            if (_words.Count == 0)
+            ResetPieceFacts();
+            var emitted = EmitCommand(_words, _hereStringAt, _pipedInto, stage: !_braceSplit);
+            if (_braceSplit)
+            {
+                emitted |= EmitCommand(_joined, _joinedHereStringAt, _joinedPipedInto, stage: true);
+            }
+
+            _joined.Clear();
+            _joinedHereStringAt.Clear();
+            (_braceSplit, _joinedHasProgram, _joinedOnlyAssignments) = (false, false, true);
+            if (!emitted)
             {
                 // "( ... ) | sh": the next command is fed by a pipe whose producer is not a simple command.
                 _pipedInto |= pipeNext;
-                return;
             }
-
-            var command = _words.ToArray();
-            _words.Clear();
-            if (overCap is not null)
+            else
             {
-                CheckOverCapWords(command, overCap);
+                _pipedInto = pipeNext;
+                if (!pipeNext)
+                {
+                    _stages.Clear();
+                    _pipelineId++;
+                    _heredocsInPipeline = 0;
+                }
             }
 
-            var source = _stages.Count > 0 ? _stages[^1] : null;
+            _joinedPipedInto = _pipedInto;
+        }
+
+        // A brace PowerShell reads as a script block ends a command of the split reading only: the pipeline goes on, and
+        // what follows is not fed by the pipe.
+        private void SplitCommand()
+        {
+            ResetPieceFacts();
+            if (EmitCommand(_words, _hereStringAt, _pipedInto, stage: false))
+            {
+                _pipedInto = false;
+            }
+        }
+
+        private void ResetPieceFacts() => (_onlyKeywords, _onlyAssignments, _beforeProgram, _integerDeclarer) = (true, true, true, false);
+
+        // One command of either reading, with what it runs from strings, alternate program starts, the xargs command it
+        // builds, and the scripts it reads (heredocs, here-strings, a pipe into a shell). False when it has no words.
+        private bool EmitCommand(List<string> words, List<int> hereStringAt, bool pipedInto, bool stage)
+        {
+            var hereStrings = TakeHereStrings(words, hereStringAt);
+            if (words.Count == 0)
+            {
+                return false;
+            }
+
+            var command = words.ToArray();
+            words.Clear();
             commands.Add(command);
-            ExpandNested(command, commands, depth + 1, ReaderChecks);
+            ExpandNested(command);
             AddAlternatePrograms(command);
-            if (source is not null)
+            if (pipedInto && _stages.Count > 0)
             {
-                AddXargsCommand(command, source);
+                AddXargsCommand(command, _stages[^1]);
             }
 
             if (ReaderChecks && (hereStrings.Count > 0 || _heredocsInPipeline > 0) && IsScriptReader(command, depth))
@@ -287,8 +343,6 @@ internal static partial class ShellTokenizer
 
             // A shell reading stdin runs what the earlier stages of the pipeline wrote: echo / Write-Output words are
             // checked, any other producer fails closed (see StagePayload).
-            var pipedInto = _pipedInto;
-            _pipedInto = pipeNext;
             if (ReaderChecks && pipedInto && IsStdinShell(command, depth))
             {
                 if (_stages.Count == 0)
@@ -299,39 +353,38 @@ internal static partial class ShellTokenizer
                 _stages.Select(StagePayload).OfType<string>().ToList().ForEach(ScanLine);
             }
 
-            _stages.Add(command);
-            if (!pipeNext)
+            if (stage)
             {
-                _stages.Clear();
-                _pipelineId++;
-                _heredocsInPipeline = 0;
+                _stages.Add(command);
             }
+
+            return true;
         }
 
         private void ScanLine(string line) => Nested(line).ScanCommands(untilCloseParen: false);
 
         // A scanner for text nested in this one (a substitution, a heredoc body, a payload): one level deeper, same mode.
-        private Scanner Nested(string line) => new(line, commands, depth + 1) { ReaderChecks = ReaderChecks };
+        private Scanner Nested(string line) => new(line, commands, overCapWords, depth + 1) { ReaderChecks = ReaderChecks };
 
         // The words after "<<<" are data for the command; take them out of its arguments.
-        private List<string> TakeHereStrings()
+        private static List<string> TakeHereStrings(List<string> words, List<int> hereStringAt)
         {
             var values = new List<string>();
-            if (_hereStringAt.Count == 0)
+            if (hereStringAt.Count == 0)
             {
                 return values;
             }
 
-            var taken = _hereStringAt.ToHashSet();
-            var kept = new List<string>(_words.Count);
-            for (var i = 0; i < _words.Count; i++)
+            var taken = hereStringAt.ToHashSet();
+            var kept = new List<string>(words.Count);
+            for (var i = 0; i < words.Count; i++)
             {
-                (taken.Contains(i) ? values : kept).Add(_words[i]);
+                (taken.Contains(i) ? values : kept).Add(words[i]);
             }
 
-            _words.Clear();
-            _words.AddRange(kept);
-            _hereStringAt.Clear();
+            words.Clear();
+            words.AddRange(kept);
+            hereStringAt.Clear();
             return values;
         }
 
@@ -343,11 +396,12 @@ internal static partial class ShellTokenizer
             {
                 var alternative = command[alternate..];
                 commands.Add(alternative);
-                ExpandNested(alternative, commands, depth + 1, ReaderChecks);
+                ExpandNested(alternative);
             }
         }
 
-        // "x a b | xargs rm": rm runs on the words x produced, so check "rm a b" as well.
+        // "x a b | xargs rm": rm runs on the words x produced, split at blanks as xargs does ("echo 'a b' | xargs rm"
+        // removes a and b), so check "rm a b" as well. A piece of an over-cap word is over-cap too.
         private void AddXargsCommand(string[] command, string[] source)
         {
             if (!string.Equals(ProgramName(command[0]), "xargs", StringComparison.OrdinalIgnoreCase))
@@ -356,17 +410,31 @@ internal static partial class ShellTokenizer
             }
 
             var program = FindProgram(command);
-            if (program < command.Length)
+            if (program >= command.Length)
             {
-                string[] synthesized = [.. command.Skip(program), .. source.Skip(FindProgram(source) + 1)];
-                commands.Add(synthesized);
-                ExpandNested(synthesized, commands, depth + 1, ReaderChecks);
+                return;
             }
+
+            var input = new List<string>();
+            foreach (var word in source.Skip(FindProgram(source) + 1))
+            {
+                var pieces = word.Split(s_blanks, StringSplitOptions.RemoveEmptyEntries);
+                if (overCapWords.Contains(word))
+                {
+                    overCapWords.UnionWith(pieces);
+                }
+
+                input.AddRange(pieces);
+            }
+
+            string[] synthesized = [.. command.Skip(program), .. input];
+            commands.Add(synthesized);
+            ExpandNested(synthesized);
         }
 
         private void ReadSubstitution()
         {
-            var nested = new Scanner(text, commands, depth + 1)
+            var nested = new Scanner(text, commands, overCapWords, depth + 1)
             {
                 Position = Position + 2,
                 InArithmetic = Peek(2) == '(',
@@ -458,112 +526,11 @@ internal static partial class ShellTokenizer
                 Position++;
             }
 
+            // Both readings; a redirection is no word of the command, so the facts about its words stay.
             _words.Add(append ? ">>" : ">");
+            _joined.Add(append ? ">>" : ">");
         }
 
-        // "<<WORD", "<<'WORD'", "<<\"WORD\"", "<<-WORD": remember the delimiter; the body starts at the next line.
-        private void ReadHeredocStart()
-        {
-            FlushWord();
-            Position += 2;
-            var stripTabs = Peek(0) == '-';
-            Position += stripTabs ? 1 : 0;
-            while (Peek(0) is ' ' or '\t')
-            {
-                Position++;
-            }
-
-            var delimiter = new StringBuilder();
-            var quoted = false;
-            while (Position < text.Length && !s_wordEnd.Contains(text[Position]))
-            {
-                if (text[Position] is '\'' or '"')
-                {
-                    quoted = true;
-                    var quote = text[Position++];
-                    while (Position < text.Length && text[Position] != quote)
-                    {
-                        delimiter.Append(text[Position++]);
-                    }
-                }
-                else if (text[Position] != '\\')
-                {
-                    delimiter.Append(text[Position]);
-                }
-                else
-                {
-                    quoted = true;
-                }
-
-                Position++;
-            }
-
-            // Whether a shell reads the body is known once the pipeline has ended (EndCommand fills _readerPipelines).
-            _heredocs.Add(new Heredoc(delimiter.ToString(), stripTabs, Expands: !quoted, _pipelineId));
-            _heredocsInPipeline++;
-        }
-
-        // The body is data, except where a shell runs it or the delimiter is unquoted (then only its substitutions run).
-        private void SkipHeredocBodies()
-        {
-            foreach (var heredoc in _heredocs)
-            {
-                GuardDeadline.Check();
-                var body = new StringBuilder();
-                while (Position < text.Length)
-                {
-                    var lineEnd = text.IndexOf('\n', Position);
-                    var line = lineEnd < 0 ? text[Position..] : text[Position..lineEnd];
-                    Position = lineEnd < 0 ? text.Length : lineEnd + 1;
-                    line = line.TrimEnd('\r');
-                    if ((heredoc.StripTabs ? line.TrimStart('\t') : line) == heredoc.Delimiter)
-                    {
-                        break;
-                    }
-
-                    body.Append(line).Append('\n');
-                }
-
-                var nested = Nested(body.ToString());
-                if (_readerPipelines.Contains(heredoc.Pipeline))
-                {
-                    nested.ScanCommands(untilCloseParen: false);
-                }
-                else if (heredoc.Expands)
-                {
-                    nested.ScanSubstitutions();
-                }
-            }
-
-            _heredocs.Clear();
-        }
-
-        // Only $(...) and backticks of text that is otherwise data.
-        private void ScanSubstitutions()
-        {
-            CheckDepth();
-            while (Position < text.Length)
-            {
-                if (text[Position] == '\\')
-                {
-                    Position += 2;
-                }
-                else if (text[Position] == '$' && Peek(1) == '(')
-                {
-                    ReadSubstitution();
-                }
-                else if (text[Position] == '`')
-                {
-                    ReadBackticks();
-                }
-                else
-                {
-                    Position++;
-                }
-            }
-        }
-
-        private readonly record struct Heredoc(string Delimiter, bool StripTabs, bool Expands, int Pipeline);
     }
 }
 

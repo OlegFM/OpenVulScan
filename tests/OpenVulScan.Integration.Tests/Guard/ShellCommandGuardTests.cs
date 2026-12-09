@@ -7,7 +7,7 @@ public sealed class ShellCommandGuardTests
 {
     private static readonly string s_root = Path.GetFullPath("/work/repo");
 
-    private static GuardContext ContextAt(string relativeCwd) => new(
+    internal static GuardContext ContextAt(string relativeCwd) => new(
         s_root,
         Path.GetFullPath(Path.Combine(s_root, relativeCwd)),
         ".openvulscan/baseline.tsv",
@@ -391,11 +391,14 @@ public sealed class ShellCommandGuardTests
     ];
 
     [Fact]
-    public void DecisionTable()
+    public void DecisionTable() => AssertTable(s_table);
+
+    /// <summary>Evaluates every row and fails with the list of all mismatching rows (a throwing row is one).</summary>
+    internal static void AssertTable((string Command, string Cwd, bool Deny)[] table)
     {
         var mismatches = new StringBuilder();
         var count = 0;
-        foreach (var (command, cwd, deny) in s_table)
+        foreach (var (command, cwd, deny) in table)
         {
             GuardDecision? decision;
 #pragma warning disable CA1031 // A crash is reported as a mismatch of its row, so one row does not hide the others.
@@ -427,7 +430,7 @@ public sealed class ShellCommandGuardTests
             mismatches.AppendLine();
         }
 
-        Assert.True(count == 0, $"{count} of {s_table.Length} rows mismatch:{Environment.NewLine}{mismatches}");
+        Assert.True(count == 0, $"{count} of {table.Length} rows mismatch:{Environment.NewLine}{mismatches}");
     }
 
     [Fact]

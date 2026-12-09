@@ -67,21 +67,18 @@ internal static class ShellBraces
     }
 
     /// <summary>
-    /// A leading "{" that opens no group and a trailing "}" that closes none ("{Remove-Item", "global.json}"): PowerShell
-    /// script blocks and bash groups written without spaces. Only braces marked in <paramref name="active"/> count.
+    /// Positions of the braces that bash leaves literal and PowerShell reads as script-block delimiters, in order: a "{"
+    /// whose "}" is not in the word (except "${") and a "}" whose "{" is not ("%{", "{Remove-Item", "ForEach-Object{",
+    /// "global.json}", "}{", a lone "{" or "}"). Paired braces ("{}", "{x}", "{a,b}", "${x}") are not among them. Only
+    /// braces marked in <paramref name="active"/> count.
     /// </summary>
-    public static (bool LeadingOpen, bool TrailingClose) BlockBraces(string word, bool[] active)
+    public static List<int> ScriptBlockBraces(string word, bool[] active)
     {
         ArgumentNullException.ThrowIfNull(word);
         ArgumentNullException.ThrowIfNull(active);
-        if (word.Length < 2)
-        {
-            return (false, false);
-        }
-
-        var leadingOpen = word[0] == '{' && active[0];
-        var opened = 0;
-        for (var i = 0; i < word.Length - 1; i++)
+        var splits = new List<int>();
+        var opens = new Stack<int>();
+        for (var i = 0; i < word.Length; i++)
         {
             if (!active[i])
             {
@@ -90,17 +87,17 @@ internal static class ShellBraces
 
             if (word[i] == '{')
             {
-                opened++;
+                opens.Push(i);
             }
-            else if (word[i] == '}' && opened > 0 && --opened == 0)
+            else if (word[i] == '}' && !opens.TryPop(out _))
             {
-                leadingOpen = false; // the first "{" (if any) is closed here
+                splits.Add(i);
             }
         }
 
-        var trailingClose = word[^1] == '}' && active[^1] && opened == 0;
-        leadingOpen &= !(opened == 1 && word[^1] == '}' && active[^1]);
-        return (leadingOpen, trailingClose);
+        splits.AddRange(opens.Where(open => open == 0 || word[open - 1] != '$'));
+        splits.Sort();
+        return splits;
     }
 
     // For each active "{" the index of its "}", or -1 (also for every other character).

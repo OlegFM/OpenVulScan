@@ -45,13 +45,8 @@ internal static partial class ShellTokenizer
     // Where a shell takes its script from; Text is the command string.
     private readonly record struct ShellScript(ScriptSource Source, string? Text);
 
-    private static void ExpandNested(IReadOnlyList<string> command, List<IReadOnlyList<string>> commands, int depth, bool readerChecks)
-    {
-        foreach (var line in NestedLines(command))
-        {
-            new Scanner(line, commands, depth) { ReaderChecks = readerChecks }.ScanCommands(untilCloseParen: false);
-        }
-    }
+    /// <summary>Whether the command runs a command line from a string (eval, env -S, sh -c, pwsh -Command, cmd /c).</summary>
+    public static bool RunsCommandLines(IReadOnlyList<string> command) => NestedLines(command).Count > 0;
 
     // The command lines a command runs from strings: eval's joined arguments, env -S, sh -c / pwsh -Command / cmd /c.
     private static List<string> NestedLines(IReadOnlyList<string> command)
@@ -86,7 +81,8 @@ internal static partial class ShellTokenizer
         {
             foreach (var line in NestedLines(new ArraySegment<string>(command, start, command.Length - start)))
             {
-                new Scanner(line, candidates, depth + 1) { ReaderChecks = false }.ScanCommands(untilCloseParen: false);
+                var overCapWords = new HashSet<string>(StringComparer.Ordinal);
+                new Scanner(line, candidates, overCapWords, depth + 1) { ReaderChecks = false }.ScanCommands(untilCloseParen: false);
             }
         }
 
@@ -118,11 +114,12 @@ internal static partial class ShellTokenizer
     }
 
     // xargs runs its program with operands and stdin from /dev/null ("ls | xargs sh" reads no script), unless -a /
-    // --arg-file leaves stdin to the program.
+    // --arg-file leaves stdin to the program. Only xargs as the first word after assignments counts: in
+    // "env -u xargs bash" or "sudo -u xargs bash" it is an option value, and bash reads stdin.
     private static bool IsXargsChain(List<string> chain)
     {
-        var xargs = chain.FindIndex(w => ProgramName(w).Equals("xargs", StringComparison.OrdinalIgnoreCase));
-        return xargs >= 0 && !chain.Skip(xargs + 1).Any(w =>
+        var first = chain.FindIndex(w => !IsAssignment(w));
+        return first >= 0 && ProgramName(chain[first]).Equals("xargs", StringComparison.OrdinalIgnoreCase) && !chain.Skip(first + 1).Any(w =>
             w.StartsWith("--a", StringComparison.Ordinal)
             || (w.Length > 1 && w[0] == '-' && w[1] != '-' && w.Contains('a', StringComparison.Ordinal)));
     }
@@ -337,4 +334,16 @@ internal static partial class ShellTokenizer
     }
 
     private static ShellUncheckableException PipedScript() => new("the guard cannot check a script piped into a shell");
+
+    private sealed partial class Scanner
+    {
+        // Scans the command lines the command runs from strings, one level deeper, into the same output.
+        private void ExpandNested(IReadOnlyList<string> command)
+        {
+            foreach (var line in NestedLines(command))
+            {
+                new Scanner(line, commands, overCapWords, depth + 1) { ReaderChecks = ReaderChecks }.ScanCommands(untilCloseParen: false);
+            }
+        }
+    }
 }

@@ -13,6 +13,12 @@ internal sealed record GuardDecision(string Reason);
 internal sealed record GuardContext(string RepoRoot, string Cwd, string BaselinePath, string HooksDirectory);
 
 /// <summary>
+/// What the shell scanner found: the simple commands (each reading of each, plus the commands run from strings) and the
+/// words left as typed because their brace expansion is past the cap (<see cref="ShellBraces.MaxAlternatives"/>).
+/// </summary>
+internal sealed record ShellCommandLine(IReadOnlyList<IReadOnlyList<string>> Commands, IReadOnlySet<string> OverCapWords);
+
+/// <summary>
 /// The wall-clock budget of one guard decision. <c>ShellCommandGuard.Evaluate</c> starts it on its thread; the scanner
 /// and the path checks call <see cref="Check"/>, which throws (the guard then denies) once the budget has run out.
 /// </summary>

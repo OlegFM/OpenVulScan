@@ -1,10 +1,11 @@
 namespace OpenVulScan;
 
 /// <summary>
-/// Which words of a copy/move/link or an in-place editor (<c>sed -i</c>, <c>perl -i</c>) are files it writes. Where the
-/// options leave that unclear, more words count as written: over-matching is the safe side of a deny-list.
+/// Which words of a copy/move/link, a PowerShell write cmdlet or an in-place editor (<c>sed -i</c>, <c>perl -i</c>,
+/// ShellInPlaceEditors.cs) are files it writes. Where the options leave that unclear, more words count as written:
+/// over-matching is the safe side of a deny-list.
 /// </summary>
-internal static class ShellWriteTargets
+internal static partial class ShellWriteTargets
 {
     // The POSIX ones take clustered short options ("-vt DIR").
     private static readonly HashSet<string> s_posixCopyMove = new(StringComparer.OrdinalIgnoreCase) { "cp", "mv", "ln" };
@@ -95,15 +96,6 @@ internal static class ShellWriteTargets
     private sealed record PowerShellArguments(
         List<string> Paths, List<string> Destinations, List<string> Names, List<string> Positionals, bool Ambiguous);
 
-    // Short flags of sed and perl that neither take a value nor supply the script.
-    private const string EditorFlagLetters = "nrEsuzpaw";
-
-    private static readonly HashSet<string> s_editorLongOptions = new(StringComparer.Ordinal)
-    {
-        "--in-place", "--quiet", "--silent", "--regexp-extended", "--separate", "--null-data", "--zero-terminated",
-        "--unbuffered", "--posix", "--debug", "--sandbox", "--follow-symlinks", "--line-length",
-    };
-
     /// <summary>
     /// cp/mv/ln/Copy-Item/Move-Item: the destination is <c>-t DIR</c> / <c>--target-directory[=]DIR</c> /
     /// <c>-Destination DIR</c> or else the last operand; the other operands are sources. A destination directory
@@ -166,124 +158,6 @@ internal static class ShellWriteTargets
         return false;
     }
 
-    /// <summary>
-    /// The files an in-place editor changes: its operands minus the script. The script is the value of <c>-e</c> /
-    /// <c>-f</c> / <c>--expression</c> / <c>--file</c>, also glued (<c>-es/a/b/</c>, <c>-pe's/a/b/'</c>); without one
-    /// it is the first operand. An option the tables do not know leaves it unclear which word is the script, so then
-    /// every operand counts.
-    /// </summary>
-    public static List<string> FileOperands(List<string> args)
-    {
-        ArgumentNullException.ThrowIfNull(args);
-        var files = new List<string>();
-        var scriptGiven = false;
-        var ambiguous = false;
-        var endOfOptions = false;
-        for (var i = 0; i < args.Count; i++)
-        {
-            var arg = args[i];
-            if (endOfOptions || arg.Length < 2 || arg[0] != '-')
-            {
-                files.Add(arg);
-            }
-            else if (arg == "--")
-            {
-                endOfOptions = true;
-            }
-            else if (arg.StartsWith("--", StringComparison.Ordinal))
-            {
-                var equals = arg.IndexOf('=', StringComparison.Ordinal);
-                var option = equals < 0 ? arg : arg[..equals];
-                if (option is "--expression" or "--file")
-                {
-                    scriptGiven = true;
-                    i += equals < 0 ? 1 : 0;
-                }
-                else
-                {
-                    ambiguous |= !s_editorLongOptions.Contains(option);
-                }
-            }
-            else
-            {
-                switch (ReadEditorCluster(arg))
-                {
-                    case EditorCluster.ScriptInNextWord:
-                        scriptGiven = true;
-                        i++;
-                        break;
-                    case EditorCluster.ScriptGlued:
-                        scriptGiven = true;
-                        break;
-                    case EditorCluster.Unknown:
-                        ambiguous = true;
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
-
-        if (!scriptGiven && !ambiguous && files.Count > 0)
-        {
-            files.RemoveAt(0);
-        }
-
-        return files;
-    }
-
-    /// <summary>sed or perl with an in-place flag: <c>-i</c>, <c>-i.bak</c>, <c>-pi</c>, <c>--in-place</c>.</summary>
-    public static bool IsInPlaceEditor(string name, List<string> args)
-    {
-        ArgumentNullException.ThrowIfNull(args);
-        return (string.Equals(name, "sed", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "perl", StringComparison.OrdinalIgnoreCase))
-            && args.Any(a => a.StartsWith("--in-place", StringComparison.Ordinal) || IsInPlaceCluster(a));
-    }
-
-    // A short cluster with 'i' before any script letter (e/f): "-i", "-i.bak", "-pi", "-0i"; not "-pe's/i/x/'".
-    private static bool IsInPlaceCluster(string arg) =>
-        arg.Length > 1 && arg[0] == '-' && arg[1] != '-' && arg.Skip(1).TakeWhile(c => c is not ('e' or 'f')).Contains('i');
-
-    private enum EditorCluster
-    {
-        Flags,
-        ScriptInNextWord,
-        ScriptGlued,
-        Unknown,
-    }
-
-    // e/f followed by more characters: the rest is the script. Otherwise letter by letter: i takes the rest as a backup
-    // suffix ("-ie" is suffix "e"), a final e/f takes the next word, flags go on, anything else is unknown.
-    private static EditorCluster ReadEditorCluster(string arg)
-    {
-        var scriptLetter = arg.IndexOfAny(['e', 'f'], 1);
-        if (scriptLetter > 0 && scriptLetter < arg.Length - 1)
-        {
-            return EditorCluster.ScriptGlued;
-        }
-
-        for (var k = 1; k < arg.Length; k++)
-        {
-            var letter = arg[k];
-            if (letter == 'i')
-            {
-                return EditorCluster.Flags;
-            }
-
-            if (letter is 'e' or 'f')
-            {
-                return EditorCluster.ScriptInNextWord;
-            }
-
-            if (!EditorFlagLetters.Contains(letter, StringComparison.Ordinal))
-            {
-                return EditorCluster.Unknown;
-            }
-        }
-
-        return EditorCluster.Flags;
-    }
-
     // Short clusters letter by letter: t (target directory) and S (suffix) take the rest of the cluster or the next word.
     // Long options are resolved like getopt (any unique prefix); a required value is glued with "=" or the next word, an
     // optional one only glued. An unknown or ambiguous option, or a value given to one that takes none, leaves it unclear
@@ -297,7 +171,13 @@ internal static class ShellWriteTargets
         for (var i = 0; i < args.Count; i++)
         {
             var arg = args[i];
-            if (endOfOptions || arg.Length < 2 || arg[0] != '-')
+            if (!endOfOptions && PowerShellColonValue(arg) is { } colonValue)
+            {
+                // cp / mv are Copy-Item / Move-Item in Windows PowerShell: "-Destination:." names a path.
+                operands.Add(colonValue);
+                ambiguous = true;
+            }
+            else if (endOfOptions || arg.Length < 2 || arg[0] != '-')
             {
                 operands.Add(arg);
             }
@@ -323,12 +203,6 @@ internal static class ShellWriteTargets
 
                 targetDirectory = known.Name == "--target-directory" ? value : targetDirectory;
             }
-            else if (PowerShellColonValue(arg) is { } colonValue)
-            {
-                // cp / mv are Copy-Item / Move-Item in Windows PowerShell: "-Destination:." names a path.
-                operands.Add(colonValue);
-                ambiguous = true;
-            }
             else
             {
                 for (var k = 1; k < arg.Length; k++)
@@ -343,6 +217,13 @@ internal static class ShellWriteTargets
                     ambiguous |= !CopyMoveFlagLetters.Contains(arg[k], StringComparison.Ordinal);
                 }
             }
+        }
+
+        // "a.json,global.json" is an array to Copy-Item / Move-Item: its parts are operands too, of unclear roles.
+        if (operands.Exists(o => o.Contains(',', StringComparison.Ordinal)))
+        {
+            operands = operands.Concat(SplitArrays(operands)).Distinct(StringComparer.Ordinal).ToList();
+            ambiguous = true;
         }
 
         return (operands, targetDirectory, ambiguous);
@@ -393,8 +274,10 @@ internal static class ShellWriteTargets
         }
 
         var ambiguous = parsed.Ambiguous || next < parsed.Positionals.Count || parsed.Destinations.Count > 1;
+
+        // Unclear: the word taken as the destination may be a source ("Copy-Item -Zz . ../tpl/global.json").
         var operands = ambiguous
-            ? [.. sources, .. parsed.Destinations, .. parsed.Positionals.Skip(next)]
+            ? [.. sources, .. parsed.Destinations, .. parsed.Positionals]
             : sources;
         return (SplitArrays(operands).Distinct(StringComparer.Ordinal).ToList(), destination ?? ".", ambiguous);
     }
@@ -427,15 +310,38 @@ internal static class ShellWriteTargets
         return written;
     }
 
-    // "-Name value", "-Name:value" and switches; any other word is a positional.
+    /// <summary>
+    /// rm, tee, chmod and the like: every word but an option is written. rm is Remove-Item in Windows PowerShell, so a
+    /// "-Path:x" word (also with a Unicode dash) names x, and "a.cs,global.json" names both parts as well.
+    /// </summary>
+    public static List<string> OperandsWritten(List<string> args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        var written = new List<string>();
+        foreach (var arg in args)
+        {
+            var operand = arg.StartsWith('-') ? PowerShellColonValue(arg) : PowerShellColonValue(arg) ?? arg;
+            if (operand is not null)
+            {
+                written.Add(operand);
+                written.AddRange(operand.Contains(',', StringComparison.Ordinal) ? SplitArrays([operand]) : []);
+            }
+        }
+
+        return written;
+    }
+
+    // "-Name value", "-Name:value" and switches; any other word is a positional. "a, b", "a ,b" and "a , b" are one
+    // array to PowerShell: the words are joined first ("a,b"), and the arrays split where they are used.
     private static PowerShellArguments ReadPowerShellArguments(List<string> args)
     {
+        args = JoinArrays(args);
         var parsed = new PowerShellArguments([], [], [], [], Ambiguous: false);
         var ambiguous = false;
         for (var i = 0; i < args.Count; i++)
         {
             var arg = args[i];
-            if (arg.Length < 2 || arg[0] is not ('-' or '–' or '—' or '―') || !char.IsLetter(arg[1]))
+            if (arg.Length < 2 || !IsDash(arg[0]) || !char.IsLetter(arg[1]))
             {
                 parsed.Positionals.Add(arg);
                 continue;
@@ -508,7 +414,28 @@ internal static class ShellWriteTargets
     {
         ArgumentNullException.ThrowIfNull(arg);
         var colon = arg.IndexOf(':', StringComparison.Ordinal);
-        return colon >= 2 && arg[0] == '-' && !arg.AsSpan(1, colon - 1).ContainsAnyExcept(s_letters) ? arg[(colon + 1)..] : null;
+        return colon >= 2 && IsDash(arg[0]) && !arg.AsSpan(1, colon - 1).ContainsAnyExcept(s_letters) ? arg[(colon + 1)..] : null;
+    }
+
+    // PowerShell takes the en dash, em dash and horizontal bar for "-" in front of a parameter name.
+    private static bool IsDash(char c) => c is '-' or '\u2013' or '\u2014' or '\u2015';
+
+    private static List<string> JoinArrays(List<string> args)
+    {
+        var joined = new List<string>(args.Count);
+        foreach (var arg in args)
+        {
+            if (joined.Count > 0 && (joined[^1].EndsWith(',') || arg.StartsWith(',')))
+            {
+                joined[^1] += arg;
+            }
+            else
+            {
+                joined.Add(arg);
+            }
+        }
+
+        return joined;
     }
 
     // PowerShell arrays: "a.cs,global.json" names two paths.

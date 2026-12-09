@@ -78,6 +78,21 @@ internal static partial class ShellTokenizer
     /// </summary>
     public static int FindProgram(IReadOnlyList<string> words) => WalkWrappers(words, alternates: null, nested: null);
 
+    /// <summary>The head of a for / select / case command ("for i in {1..100}"): its words are data, not a command.</summary>
+    public static bool IsLoopOrCaseHead(IReadOnlyList<string> words)
+    {
+        ArgumentNullException.ThrowIfNull(words);
+        foreach (var word in words)
+        {
+            if (!IsAssignment(word) && !s_keywords.Contains(word))
+            {
+                return word is "for" or "select" or "case";
+            }
+        }
+
+        return false;
+    }
+
     // alternates: where a wrapper has an option the tables do not know, it may or may not take a value, so the word after
     // the next word is a second program candidate (fail closed: the guard evaluates both). nested: command lines that a
     // wrapper runs from a string (eval's joined arguments, env -S).

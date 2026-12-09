@@ -90,7 +90,9 @@ internal static class EditGuard
         }
 
         var before = Lf(readFile(fullPath) ?? string.Empty);
-        var relative = Path.GetRelativePath(context.RepoRoot, fullPath).Replace('\\', '/');
+        // Relative to the root as the device-free path ("\\?\X:\repo\..." is "X:/repo/..."): the depth of a project file
+        // decides whether its "..\" items leave the repository.
+        var relative = Path.GetRelativePath(context.RepoRoot, GuardedPaths.NormalizeDevicePath(fullPath.Replace('\\', '/'))).Replace('\\', '/');
 
         string after;
         if (content is not null)

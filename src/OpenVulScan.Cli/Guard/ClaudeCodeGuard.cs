@@ -75,8 +75,9 @@ internal static class ClaudeCodeGuard
                 return fileDecision;
             }
 
-            // The working directory's repository only adds its guarded paths (its hooks directory may lie outside the work
-            // tree); its silencing rules apply to files of that repository, which the first pass covered.
+            // The working directory's repository adds its guarded paths (its hooks directory may lie outside the work tree).
+            // A file that lies in its work tree as written but in no or another adopted repository once links are followed
+            // ("A.cs" linked to a file outside) gets its silencing rules too.
             if (GuardedPaths.IsNetworkPath(workingDirectory) || !Directory.Exists(workingDirectory))
             {
                 return null;
@@ -87,6 +88,11 @@ internal static class ClaudeCodeGuard
                 && string.Equals(fileContext.RepoRoot, cwdContext.RepoRoot, StringComparison.OrdinalIgnoreCase)))
             {
                 return null;
+            }
+
+            if (IsLexicallyUnder(canonical, cwdContext.RepoRoot))
+            {
+                return EditGuard.Evaluate(toolName, input, cwdContext, readFile);
             }
 
             return GuardedPaths.IsGuarded(fullPath, cwdContext)
@@ -118,8 +124,17 @@ internal static class ClaudeCodeGuard
         });
     }
 
-    private static string? NearestExistingDirectory(string fullPath)
+    /// <summary>
+    /// The closest existing ancestor directory of a local path; null for a network path (a lookup on another host can
+    /// take seconds; the guard decides by name only there).
+    /// </summary>
+    internal static string? NearestExistingDirectory(string fullPath)
     {
+        if (GuardedPaths.IsNetworkPath(fullPath))
+        {
+            return null;
+        }
+
         for (var directory = Path.GetDirectoryName(fullPath); directory is not null; directory = Path.GetDirectoryName(directory))
         {
             if (Directory.Exists(directory))
@@ -129,6 +144,25 @@ internal static class ClaudeCodeGuard
         }
 
         return null;
+    }
+
+    // The path as written (its directories' links followed, not the file's own) lies in the work tree of the root.
+    private static bool IsLexicallyUnder(string path, string repoRoot)
+    {
+        var root = repoRoot.Replace('\\', '/').TrimEnd('/') + "/";
+        if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var slash = path.LastIndexOf('/');
+        if (slash <= 0 || GuardedPaths.IsNetworkPath(path))
+        {
+            return false;
+        }
+
+        var directory = GuardedPaths.ResolveLinks(path[..slash]);
+        return (directory.TrimEnd('/') + "/").StartsWith(root, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<GuardContext?> CreateContextAsync(string startDirectory, string cwd, Func<string, string?> readFile, CancellationToken ct)

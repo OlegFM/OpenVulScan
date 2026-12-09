@@ -263,6 +263,43 @@ public sealed class ClaudeCodeGuardTests
     }
 
     [Fact]
+    public async Task SymlinkInsideRepoToFileOutsideIsCheckedForSilencing()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var outside = Path.Combine(Path.GetTempPath(), "ovs-target-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        try
+        {
+            var target = Path.Combine(outside, "A.cs");
+            await File.WriteAllTextAsync(target, "class A { }\n");
+            var link = Path.Combine(repo.Root, "A.cs");
+            try
+            {
+                File.CreateSymbolicLink(link, target);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                return; // symlink creation not permitted here
+            }
+
+            var silencing = Hook("Edit", new { file_path = link, old_string = "class A { }", new_string = "// ovs:disable V3080\nclass A { }" }, repo.Root);
+            var plain = Hook("Edit", new { file_path = link, old_string = "class A { }", new_string = "class A { int x; }" }, repo.Root);
+
+            Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(silencing, Read, CancellationToken.None));
+            Assert.Null(await ClaudeCodeGuard.EvaluateAsync(plain, Read, CancellationToken.None));
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void NetworkPathsAreNotProbedForTheNearestDirectory() =>
+        // On Windows the admin share usually exists, so a probe would find it; a network lookup can take seconds.
+        Assert.Null(ClaudeCodeGuard.NearestExistingDirectory("//localhost/C$/Windows/x.cs"));
+
+    [Fact]
     public async Task SilencingEditOutsideAnyRepoIsAllowedEvenWithCwdInAdoptedRepo()
     {
         using var repo = await AdoptedRepoAsync();

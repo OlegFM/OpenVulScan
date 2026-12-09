@@ -110,7 +110,8 @@ internal static class GuardedPaths
     }
 
     // Windows names a file in more ways than its path says: "\\?\X:\" and "\\.\X:\" device prefixes and the "\\localhost\X$\"
-    // admin share (rewritten to "X:/"), "file::$DATA" (alternate data stream: the stream part is cut off and the file
+    // admin share (rewritten to "X:/"; the admin share of any other host is uncheckable), an "X:" segment after the first
+    // ("\??\X:\", the NT object prefix, resolves to "C:/??/X:/"; uncheckable), "file::$DATA" (alternate data stream: the stream part is cut off and the file
     // checked), "file." and "file " (trailing dots and spaces are dropped), "GLOBAL~1.JSO" (8.3 short name). A short name
     // cannot be told from the real name without the file system, so a "~<digit>" segment below the repository root is
     // uncheckable (deny) when that path exists; outside the root only a path that could be an alias of the root or of the
@@ -124,10 +125,15 @@ internal static class GuardedPaths
         }
 
         var segments = NormalizeDevicePath(path).Split('/');
-        var driveSegments = segments[0].Length == 2 && char.IsAsciiLetter(segments[0][0]) && segments[0][1] == ':' ? 1 : 0;
+        var driveSegments = IsDrive(segments[0]) ? 1 : 0;
         for (var i = 0; i < segments.Length; i++)
         {
             var segment = segments[i];
+            if (i > 0 && IsDrive(segment))
+            {
+                throw new ShellUncheckableException("the guard cannot check a path with a drive in the middle");
+            }
+
             if (i >= driveSegments)
             {
                 var colon = segment.IndexOf(':', StringComparison.Ordinal);
@@ -167,7 +173,8 @@ internal static class GuardedPaths
 
     /// <summary>
     /// Windows only: <c>//?/X:/</c> and <c>//./X:/</c> become <c>X:/</c>, <c>//?/UNC/</c> becomes <c>//</c>, and the admin
-    /// share of this machine (<c>//localhost/X$/</c>) becomes <c>X:/</c>; any other device path is uncheckable.
+    /// share of this machine (<c>//localhost/X$/</c>) becomes <c>X:/</c>; any other device path, and the admin share of any
+    /// other host (which may be this machine under another name: "127.0.0.2", "localhost.", a DNS alias), is uncheckable.
     /// </summary>
     internal static string NormalizeDevicePath(string path)
     {
@@ -196,13 +203,16 @@ internal static class GuardedPaths
         var segments = path[2..].Split('/', 3);
         var isThisMachine = segments[0].Equals("localhost", Comparison) || segments[0] == "127.0.0.1"
             || segments[0].Equals(Environment.MachineName, Comparison);
-        if (isThisMachine && segments.Length > 1 && segments[1].Length == 2 && char.IsAsciiLetter(segments[1][0]) && segments[1][1] == '$')
+        var adminShare = segments.Length > 1 && segments[1].Length == 2 && char.IsAsciiLetter(segments[1][0]) && segments[1][1] == '$';
+        if (adminShare && isThisMachine)
         {
             return segments[1][0] + ":" + (segments.Length > 2 ? "/" + segments[2] : string.Empty);
         }
 
-        return path;
+        return adminShare ? throw new ShellUncheckableException("the guard cannot check an admin share of another host") : path;
     }
+
+    private static bool IsDrive(string segment) => segment.Length == 2 && char.IsAsciiLetter(segment[0]) && segment[1] == ':';
 
     private static bool CouldAliasRoot(string[] segments, string[] rootSegments)
     {

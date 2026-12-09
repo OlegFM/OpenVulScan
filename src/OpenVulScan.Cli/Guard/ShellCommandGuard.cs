@@ -3,9 +3,10 @@ namespace OpenVulScan;
 /// <summary>
 /// Decides whether a Bash/PowerShell command line may run. Per simple command: assignments (environment tricks) →
 /// program → rules for <c>git</c>, the <c>ovs</c> CLI, and file-writing commands. A speed bump for an honest but
-/// mistaken agent, not a security boundary: the gate and CI stay authoritative.
+/// mistaken agent, not a security boundary: the gate and CI stay authoritative. Words past the brace cap:
+/// ShellOverCapWords.cs.
 /// </summary>
-internal static class ShellCommandGuard
+internal static partial class ShellCommandGuard
 {
     private const string Policy =
         "Policy: the pre-commit gate decides what may be committed, and only the human may skip, weaken or reconfigure it. ";
@@ -45,12 +46,11 @@ internal static class ShellCommandGuard
         "cd", "chdir", "pushd", "set-location", "sl",
     };
 
-    // Every non-option argument is written (removed, moved away, truncated, created).
+    // Every non-option argument is written (removed, truncated, changed). The PowerShell cmdlets and their aliases
+    // (del, ren, rd, ...) are s_powerShellWriters.
     private static readonly HashSet<string> s_writeAll = new(StringComparer.OrdinalIgnoreCase)
     {
-        "rm", "tee", "chmod", "chown", "truncate", "del", "erase", "ren", "rmdir", "rd",
-        "remove-item", "ri", "rename-item", "rni", "set-content", "sc", "add-content", "ac",
-        "clear-content", "clc", "out-file", "new-item", "ni",
+        "rm", "tee", "chmod", "chown", "truncate", "rmdir",
     };
 
     // Copy/move/link: the destination is written, and a destination directory receives each source under its own name.
@@ -84,11 +84,17 @@ internal static class ShellCommandGuard
         "commit-tree", "update-ref", "fast-import", "filter-branch", "filter-repo",
     };
 
+    // git's global options that take the next word as their value.
+    private static readonly HashSet<string> s_gitValueOptions = new(StringComparer.Ordinal)
+    {
+        "-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace",
+    };
+
     // PowerShell cmdlets (and aliases) that write their path parameters; their other parameters are data.
     private static readonly HashSet<string> s_powerShellWriters = new(StringComparer.OrdinalIgnoreCase)
     {
         "remove-item", "ri", "del", "erase", "rd", "rename-item", "rni", "ren", "set-content", "sc", "add-content", "ac",
-        "clear-content", "clc", "out-file", "new-item", "ni",
+        "clear-content", "clc", "out-file", "new-item", "ni", "tee-object",
     };
 
     // The guard runs before every agent command: past this much wall time it denies.
@@ -130,13 +136,13 @@ internal static class ShellCommandGuard
         }
     }
 
-    private static GuardDecision? EvaluateCommands(IReadOnlyList<IReadOnlyList<string>> commands, GuardContext context)
+    private static GuardDecision? EvaluateCommands(ShellCommandLine line, GuardContext context)
     {
         var cwd = context.Cwd;
-        foreach (var command in commands)
+        foreach (var command in line.Commands)
         {
             GuardDeadline.Check();
-            var decision = EvaluateCommand(command, ref cwd, context);
+            var decision = EvaluateCommand(command, ref cwd, context, line.OverCapWords);
             if (decision is not null)
             {
                 return decision;
@@ -146,7 +152,8 @@ internal static class ShellCommandGuard
         return null;
     }
 
-    private static GuardDecision? EvaluateCommand(IReadOnlyList<string> tokens, ref string cwd, GuardContext context)
+    private static GuardDecision? EvaluateCommand(
+        IReadOnlyList<string> tokens, ref string cwd, GuardContext context, IReadOnlySet<string> overCapWords)
     {
         // Redirection targets are writes (each distinct one checked once); the rest are the command's words.
         var words = new List<string>(tokens.Count);
@@ -175,8 +182,9 @@ internal static class ShellCommandGuard
         }
 
         // The words are brace-expanded already (the scanner does it, for unquoted braces only). A word past the cap stays
-        // as typed; where it may be a path, GuardedPaths fails closed on it.
+        // as typed: allowed only where it is data; where it may be a path, GuardedPaths fails closed on it.
         var program = ShellTokenizer.FindProgram(words);
+        CheckOverCapWords(words, program, overCapWords);
         for (var i = 0; i < program; i++)
         {
             if (ShellTokenizer.IsAssignment(words[i]) && IsForbiddenEnvName(words[i][..words[i].IndexOf('=', StringComparison.Ordinal)]))
@@ -266,15 +274,6 @@ internal static class ShellCommandGuard
 
     private static GuardDecision? EvaluateOvs(string name, List<string> args)
     {
-        // "baseline {create,a1,...}" past the brace cap: the subcommand cannot be read.
-        for (var i = 0; i + 1 < args.Count; i++)
-        {
-            if (args[i] is "hook" or "baseline" or "tool" && args[i + 1].Contains('{', StringComparison.Ordinal))
-            {
-                throw new ShellUncheckableException("the guard could not check a gate subcommand built by brace expansion");
-            }
-        }
-
         if (HasSequence(args, "hook", "uninstall")
             || HasSequence(args, "baseline", "create")
             || HasSequence(args, "baseline", "update"))
@@ -328,8 +327,7 @@ internal static class ShellCommandGuard
         }
         else if (s_writeAll.Contains(name))
         {
-            // rm is Remove-Item in Windows PowerShell: "rm -Path:global.json" names a path too.
-            written = args.Select(a => a.StartsWith('-') ? ShellWriteTargets.PowerShellColonValue(a) : a).OfType<string>();
+            written = ShellWriteTargets.OperandsWritten(args);
         }
         else if (ShellWriteTargets.IsInPlaceEditor(name, args))
         {
@@ -352,7 +350,7 @@ internal static class ShellCommandGuard
         for (; i < args.Count && args[i].StartsWith('-'); i++)
         {
             var option = args[i];
-            if (option is "-C" or "-c" or "--config-env" or "--git-dir" or "--work-tree" or "--namespace")
+            if (s_gitValueOptions.Contains(option))
             {
                 var value = i + 1 < args.Count ? args[++i] : string.Empty;
                 if (option == "-C")
@@ -376,12 +374,6 @@ internal static class ShellCommandGuard
         }
 
         var subcommand = args[i];
-        if (subcommand.Contains('{', StringComparison.Ordinal))
-        {
-            // "git {commit,a1,...} -n" past the brace cap: no git subcommand has a brace.
-            throw new ShellUncheckableException("the guard could not check a git subcommand built by brace expansion");
-        }
-
         var rest = args.Skip(i + 1).ToList();
         return subcommand switch
         {

@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Build.Locator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
+using Microsoft.CodeAnalysis.Text;
 
 namespace OpenVulScan;
 
@@ -19,7 +21,13 @@ public class ProjectLoader
     private static readonly Lock RegistrationLock = new();
     private static bool _isRegistered;
 
-    public async Task<LoadedProject> LoadProjectAsync(string path, CancellationToken ct)
+    public Task<LoadedProject> LoadProjectAsync(string path, CancellationToken ct) =>
+        LoadProjectAsync(path, null, ct);
+
+    public async Task<LoadedProject> LoadProjectAsync(
+        string path,
+        IReadOnlyDictionary<string, string?>? overlay,
+        CancellationToken ct)
     {
         if (!File.Exists(path))
         {
@@ -40,6 +48,11 @@ public class ProjectLoader
             var project = await workspace.OpenProjectAsync(path, cancellationToken: ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
+            if (overlay is not null)
+            {
+                project = ApplyOverlay(project.Solution, overlay).GetProject(project.Id)!;
+            }
+
             var compilation = await project.GetCompilationAsync(ct).ConfigureAwait(false);
             if (compilation is null)
             {
@@ -51,7 +64,7 @@ public class ProjectLoader
 
             if (HasMissingSdk(workspaceDiagnostics))
             {
-                var fallbackResult = await TryFallbackAsync(path, ct).ConfigureAwait(false);
+                var fallbackResult = await TryFallbackAsync(path, overlay, ct).ConfigureAwait(false);
                 if (fallbackResult is not null)
                 {
                     return fallbackResult;
@@ -64,7 +77,7 @@ public class ProjectLoader
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var fallbackResult = await TryFallbackAsync(path, ct).ConfigureAwait(false);
+            var fallbackResult = await TryFallbackAsync(path, overlay, ct).ConfigureAwait(false);
             if (fallbackResult is not null)
             {
                 return fallbackResult;
@@ -74,7 +87,13 @@ public class ProjectLoader
         }
     }
 
-    public async Task<LoadedSolution> LoadSolutionAsync(string path, CancellationToken ct)
+    public Task<LoadedSolution> LoadSolutionAsync(string path, CancellationToken ct) =>
+        LoadSolutionAsync(path, null, ct);
+
+    public async Task<LoadedSolution> LoadSolutionAsync(
+        string path,
+        IReadOnlyDictionary<string, string?>? overlay,
+        CancellationToken ct)
     {
         if (!File.Exists(path))
         {
@@ -92,6 +111,11 @@ public class ProjectLoader
 
         var solution = await workspace.OpenSolutionAsync(path, cancellationToken: ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
+
+        if (overlay is not null)
+        {
+            solution = ApplyOverlay(solution, overlay);
+        }
 
         var loadedProjects = new List<LoadedProject>();
         foreach (var project in solution.Projects)
@@ -114,7 +138,7 @@ public class ProjectLoader
             {
                 if (project.FilePath is not null)
                 {
-                    loadedProject = await TryFallbackAsync(project.FilePath, ct).ConfigureAwait(false);
+                    loadedProject = await TryFallbackAsync(project.FilePath, overlay, ct).ConfigureAwait(false);
                 }
 
                 if (loadedProject is null)
@@ -130,6 +154,111 @@ public class ProjectLoader
 
         return new LoadedSolution(path, loadedProjects);
     }
+
+    internal static Solution ApplyOverlay(Solution solution, IReadOnlyDictionary<string, string?> overlay)
+    {
+        ArgumentNullException.ThrowIfNull(solution);
+        ArgumentNullException.ThrowIfNull(overlay);
+
+        var comparer = PathComparer;
+        var pending = new Dictionary<string, string?>(comparer);
+        foreach (var (key, text) in overlay)
+        {
+            pending[Path.GetFullPath(key)] = text;
+        }
+
+        var matched = new HashSet<string>(comparer);
+        foreach (var project in solution.Projects.ToList())
+        {
+            foreach (var document in project.Documents)
+            {
+                if (document.FilePath is null)
+                {
+                    continue;
+                }
+
+                var full = Path.GetFullPath(document.FilePath);
+                if (!pending.TryGetValue(full, out var text))
+                {
+                    continue;
+                }
+
+                matched.Add(full);
+                solution = text is null
+                    ? solution.RemoveDocument(document.Id)
+                    : solution.WithDocumentText(document.Id, SourceText.From(text, Encoding.UTF8));
+            }
+        }
+
+        foreach (var (full, text) in pending)
+        {
+            // Unknown file: removal is moot; an existing file is excluded by its project on purpose.
+            if (text is null || matched.Contains(full) || File.Exists(full))
+            {
+                continue;
+            }
+
+            solution = AddToContainingProjects(solution, full, text, comparer);
+        }
+
+        return solution;
+    }
+
+    private static Solution AddToContainingProjects(
+        Solution solution,
+        string fullPath,
+        string text,
+        StringComparer comparer)
+    {
+        var comparison = ReferenceEquals(comparer, StringComparer.Ordinal)
+            ? StringComparison.Ordinal
+            : StringComparison.OrdinalIgnoreCase;
+
+        var candidates = new List<(ProjectId Id, string Directory)>();
+        foreach (var project in solution.Projects)
+        {
+            if (project.Language != LanguageNames.CSharp || project.FilePath is null)
+            {
+                continue;
+            }
+
+            var directory = Path.GetDirectoryName(Path.GetFullPath(project.FilePath));
+            if (string.IsNullOrEmpty(directory))
+            {
+                continue;
+            }
+
+            var prefix = Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar;
+            if (fullPath.StartsWith(prefix, comparison))
+            {
+                candidates.Add((project.Id, directory));
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return solution;
+        }
+
+        var deepest = candidates.Max(c => c.Directory.Length);
+        var sourceText = SourceText.From(text, Encoding.UTF8);
+        foreach (var (id, directory) in candidates)
+        {
+            if (directory.Length == deepest)
+            {
+                solution = solution.AddDocument(
+                    DocumentId.CreateNewId(id),
+                    Path.GetFileName(fullPath),
+                    sourceText,
+                    filePath: fullPath);
+            }
+        }
+
+        return solution;
+    }
+
+    private static StringComparer PathComparer =>
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     private static void EnsureMsBuildRegistered()
     {
@@ -213,7 +342,10 @@ public class ProjectLoader
                message.Contains("failed", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<LoadedProject?> TryFallbackAsync(string projectPath, CancellationToken ct)
+    private static async Task<LoadedProject?> TryFallbackAsync(
+        string projectPath,
+        IReadOnlyDictionary<string, string?>? overlay,
+        CancellationToken ct)
     {
         var projectDirectory = Path.GetDirectoryName(projectPath)!;
         var compileCommandsPath = Path.Combine(projectDirectory, "compile_commands.json");
@@ -222,6 +354,11 @@ public class ProjectLoader
         if (commands is null)
         {
             return null;
+        }
+
+        if (overlay is not null)
+        {
+            throw new ProjectLoadException("Document overlay is not supported by the compile_commands.json fallback");
         }
 
         return await AdhocProjectLoader.LoadAsync(projectPath, commands, ct).ConfigureAwait(false);

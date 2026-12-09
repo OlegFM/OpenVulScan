@@ -47,11 +47,6 @@ internal static class AnalysisRunner
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        if (request.Overlay is not null)
-        {
-            throw new NotSupportedException("Overlay is not supported yet.");
-        }
-
         var path = request.Path;
         var loader = new ProjectLoader();
 
@@ -59,12 +54,12 @@ internal static class AnalysisRunner
         if (path.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) ||
             path.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
         {
-            var solution = await loader.LoadSolutionAsync(path, ct).ConfigureAwait(false);
+            var solution = await loader.LoadSolutionAsync(path, request.Overlay, ct).ConfigureAwait(false);
             projects = solution.Projects;
         }
         else if (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
         {
-            var project = await loader.LoadProjectAsync(path, ct).ConfigureAwait(false);
+            var project = await loader.LoadProjectAsync(path, request.Overlay, ct).ConfigureAwait(false);
             projects = [project];
         }
         else

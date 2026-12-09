@@ -12,7 +12,7 @@ internal sealed record AnalysisRequest(string Path)
 
     public IReadOnlySet<string>? RuleCodes { get; init; }
 
-    /// <summary>Full path to replacement file text (null = deleted). Not supported yet.</summary>
+    /// <summary>Full path to replacement file text (null = deleted).</summary>
     public IReadOnlyDictionary<string, string?>? Overlay { get; init; }
 
     /// <summary>

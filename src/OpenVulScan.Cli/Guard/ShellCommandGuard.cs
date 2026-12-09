@@ -37,6 +37,9 @@ internal static class ShellCommandGuard
     private static readonly GuardDecision s_protectedWrite = new(ProtectedWriteReason);
     private static readonly GuardDecision s_plumbing = new(PlumbingReason);
 
+    private static readonly GuardDecision s_uncheckable = new(
+        "Blocked: the guard could not check this command. " + Policy + "Ask the human to run it, or split it into simpler commands.");
+
     private static readonly HashSet<string> s_cdCommands = new(StringComparer.OrdinalIgnoreCase)
     {
         "cd", "chdir", "pushd", "set-location", "sl",
@@ -56,20 +59,6 @@ internal static class ShellCommandGuard
         "cp", "mv", "ln", "copy-item", "move-item", "copy", "move", "cpi", "mi",
     };
 
-    // The POSIX ones take clustered short options ("-vt DIR").
-    private static readonly HashSet<string> s_posixCopyMove = new(StringComparer.OrdinalIgnoreCase) { "cp", "mv", "ln" };
-
-    // Moving also removes the sources.
-    private static readonly HashSet<string> s_moves = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "mv", "move-item", "move", "mi",
-    };
-
-    private static readonly HashSet<string> s_targetDirectoryOptions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "-t", "--target-directory", "-destination",
-    };
-
     private static readonly HashSet<string> s_envAssigners = new(StringComparer.OrdinalIgnoreCase)
     {
         "export", "set", "declare", "typeset",
@@ -79,7 +68,7 @@ internal static class ShellCommandGuard
     private static readonly HashSet<string> s_configReadOptions = new(StringComparer.Ordinal)
     {
         "--get", "--get-all", "--get-regexp", "--list", "-l", "--global", "--system", "--local", "--worktree",
-        "--show-origin", "--show-scope", "--null", "-z", "--name-only",
+        "--show-origin", "--show-scope", "--null", "-z", "--name-only", "--all",
     };
 
     private static readonly HashSet<string> s_envSetters = new(StringComparer.OrdinalIgnoreCase) { "set-item", "si", "new-item", "ni" };
@@ -95,21 +84,36 @@ internal static class ShellCommandGuard
         "commit-tree", "update-ref", "fast-import", "filter-branch", "filter-repo",
     };
 
+    /// <summary>The deny decision, or null to allow. Fails closed: a command the guard cannot check is denied.</summary>
     public static GuardDecision? Evaluate(string commandLine, GuardContext context)
     {
         ArgumentNullException.ThrowIfNull(commandLine);
         ArgumentNullException.ThrowIfNull(context);
 
-        IReadOnlyList<IReadOnlyList<string>> commands;
+        // No program receives a NUL in its arguments, and a path with one is not resolved: fail closed.
+        if (commandLine.Contains('\0', StringComparison.Ordinal))
+        {
+            return s_uncheckable;
+        }
+
         try
         {
-            commands = ShellTokenizer.SplitCommands(commandLine);
+            return EvaluateCommands(ShellTokenizer.SplitCommands(commandLine), context);
         }
         catch (ShellUncheckableException ex)
         {
             return new GuardDecision($"Blocked: {ex.Message}. {Policy}Ask the human to run it, or split it into simpler commands.");
         }
+#pragma warning disable CA1031 // Fail closed: whatever went wrong, a command the guard could not check must not run unchecked.
+        catch (Exception)
+        {
+            return s_uncheckable;
+        }
+#pragma warning restore CA1031
+    }
 
+    private static GuardDecision? EvaluateCommands(IReadOnlyList<IReadOnlyList<string>> commands, GuardContext context)
+    {
         var cwd = context.Cwd;
         foreach (var command in commands)
         {
@@ -125,15 +129,16 @@ internal static class ShellCommandGuard
 
     private static GuardDecision? EvaluateCommand(IReadOnlyList<string> tokens, ref string cwd, GuardContext context)
     {
-        // Redirection targets are writes; the rest are the command's words.
+        // Redirection targets are writes (each distinct one checked once); the rest are the command's words.
         var words = new List<string>(tokens.Count);
+        var targets = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < tokens.Count; i++)
         {
             if (tokens[i] is ">" or ">>")
             {
-                if (i + 1 < tokens.Count && IsGuardedPath(tokens[++i], cwd, context))
+                if (i + 1 < tokens.Count && tokens[i + 1] is not (">" or ">>"))
                 {
-                    return s_protectedWrite;
+                    targets.Add(tokens[++i]);
                 }
             }
             else
@@ -142,6 +147,23 @@ internal static class ShellCommandGuard
             }
         }
 
+        foreach (var target in targets)
+        {
+            if (GuardedPaths.IsGuardedToken(target, cwd, context))
+            {
+                return s_protectedWrite;
+            }
+        }
+
+        // Brace expansion makes more words ("cp {../tpl/global.json,.}"). A word past the cap stays as it is; where it
+        // may be a path, GuardedPaths fails closed on it.
+        var expanded = new List<string>(words.Count);
+        foreach (var word in words)
+        {
+            expanded.AddRange(ShellBraces.Expand(word) ?? [word]);
+        }
+
+        words = expanded;
         var program = ShellTokenizer.FindProgram(words);
         for (var i = 0; i < program; i++)
         {
@@ -275,7 +297,7 @@ internal static class ShellCommandGuard
 
         if (s_copyMove.Contains(name))
         {
-            return CopyMoveWrites(name, args, cwd, context) ? s_protectedWrite : null;
+            return ShellWriteTargets.CopyMoveWrites(name, args, cwd, context) ? s_protectedWrite : null;
         }
 
         var positional = args.Where(a => !a.StartsWith('-')).ToList();
@@ -284,136 +306,16 @@ internal static class ShellCommandGuard
         {
             written = positional;
         }
-        else if (IsInPlaceEditor(name, args))
+        else if (ShellWriteTargets.IsInPlaceEditor(name, args))
         {
-            written = FileOperands(args);
+            written = ShellWriteTargets.FileOperands(args);
         }
         else
         {
             return null;
         }
 
-        return written.Any(w => IsGuardedPath(w, cwd, context)) ? s_protectedWrite : null;
-    }
-
-    // The destination is "-t DIR" / "--target-directory[=]DIR" / "-Destination DIR" or else the last word; everything
-    // else is a source. A destination that is a directory receives each source under its own name
-    // ("cp ../tpl/global.json ." writes ./global.json); a move also removes its sources.
-    private static bool CopyMoveWrites(string name, List<string> args, string cwd, GuardContext context)
-    {
-        string? targetDirectory = null;
-        var sources = new List<string>();
-        for (var i = 0; i < args.Count; i++)
-        {
-            var arg = args[i];
-            if (s_targetDirectoryOptions.Contains(arg) && i + 1 < args.Count)
-            {
-                targetDirectory = args[++i];
-            }
-            else if (arg.StartsWith("--target-directory=", StringComparison.OrdinalIgnoreCase))
-            {
-                targetDirectory = arg["--target-directory=".Length..];
-            }
-            else if (!arg.StartsWith('-'))
-            {
-                sources.Add(arg);
-            }
-            else if (s_posixCopyMove.Contains(name) && !arg.StartsWith("--", StringComparison.Ordinal))
-            {
-                // "-t DIR", "-tDIR", "-vt DIR": 't' in a cluster takes the rest of the cluster or the next word.
-                var t = arg.IndexOf('t', StringComparison.Ordinal);
-                if (t > 0)
-                {
-                    targetDirectory = t < arg.Length - 1 ? arg[(t + 1)..] : i + 1 < args.Count ? args[++i] : null;
-                }
-            }
-        }
-
-        var destination = targetDirectory;
-        if (destination is null && sources.Count > 0)
-        {
-            destination = sources[^1];
-            sources.RemoveAt(sources.Count - 1);
-            if (sources.Count == 0 && string.Equals(name, "ln", StringComparison.OrdinalIgnoreCase))
-            {
-                // "ln SRC" links SRC's name into the current directory.
-                sources.Add(destination);
-                destination = ".";
-            }
-        }
-
-        if ((s_moves.Contains(name) && sources.Any(s => IsGuardedPath(s, cwd, context)))
-            || (destination is not null && IsGuardedPath(destination, cwd, context)))
-        {
-            return true;
-        }
-
-        var destinationPath = destination is null ? null : GuardedPaths.Resolve(destination, cwd);
-        if (destinationPath is null)
-        {
-            return false;
-        }
-
-        var isDirectory = targetDirectory is not null || destination!.EndsWith('/') || destination.EndsWith('\\')
-            || destination is "." or ".." || Directory.Exists(destinationPath);
-        return isDirectory && sources.Any(source =>
-        {
-            var trimmed = source.TrimEnd('/', '\\');
-            var fileName = trimmed[(trimmed.LastIndexOfAny(['/', '\\']) + 1)..];
-            return fileName.Length > 0 && GuardedPaths.IsGuarded(Path.Combine(destinationPath, fileName), context);
-        });
-    }
-
-    // The files an in-place editor changes: positionals minus the script word. The script is the value of an exact
-    // -e / -f / --expression / --file, else the first positional. A cluster that may end in such an option (-ie, -pe)
-    // leaves it unclear which word is the script, so then every positional counts (over-matching is the safe side).
-    private static List<string> FileOperands(List<string> args)
-    {
-        var files = new List<string>();
-        var hasScriptOption = false;
-        var ambiguous = false;
-        for (var i = 0; i < args.Count; i++)
-        {
-            var arg = args[i];
-            if (arg.StartsWith("--expression=", StringComparison.Ordinal) || arg.StartsWith("--file=", StringComparison.Ordinal))
-            {
-                hasScriptOption = true;
-            }
-            else if (arg is "-e" or "-f" or "--expression" or "--file")
-            {
-                hasScriptOption = true;
-                i++;
-            }
-            else if (!arg.StartsWith('-'))
-            {
-                files.Add(arg);
-            }
-            else
-            {
-                ambiguous |= arg.Length > 2 && arg[1] != '-' && arg.Skip(1).All(char.IsAsciiLetter) && arg[^1] is 'e' or 'f';
-            }
-        }
-
-        if (!hasScriptOption && !ambiguous && files.Count > 0)
-        {
-            files.RemoveAt(0);
-        }
-
-        return files;
-    }
-
-    private static bool IsInPlaceEditor(string name, List<string> args) =>
-        (string.Equals(name, "sed", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "perl", StringComparison.OrdinalIgnoreCase))
-        && args.Any(a => a.StartsWith("--in-place", StringComparison.Ordinal) || IsInPlaceCluster(a));
-
-    // "-i", "-i.bak", "-pi", "-ni.bak": a short-option cluster (letters before any '.') containing 'i'.
-    private static bool IsInPlaceCluster(string arg) =>
-        arg.Length > 1 && arg[0] == '-' && arg[1] != '-' && arg.Skip(1).TakeWhile(char.IsAsciiLetter).Contains('i');
-
-    private static bool IsGuardedPath(string token, string cwd, GuardContext context)
-    {
-        var full = GuardedPaths.Resolve(token, cwd);
-        return full is not null && GuardedPaths.IsGuarded(full, context);
+        return written.Distinct(StringComparer.Ordinal).Any(w => GuardedPaths.IsGuardedToken(w, cwd, context)) ? s_protectedWrite : null;
     }
 
     // ---- git --------------------------------------------------------------------------------------------------
@@ -528,8 +430,8 @@ internal static class ShellCommandGuard
     }
 
     // A config command naming a sensitive key is allowed only as a read: the key is the LAST argument and everything
-    // before it is a known read option (--file/-f with its value, --type=/--default= glued) or one leading
-    // "get"/"list" subcommand. Anything else (a value, "--", --unset, --add, ...) may write.
+    // before it is a known read option (--file/-f with its value, --file=/--type=/--default= glued, --all of "get") or
+    // one leading "get"/"list" subcommand. Anything else (a value, "--", --unset, --add, ...) may write.
     private static GuardDecision? EvaluateConfig(List<string> args)
     {
         if (!args.Any(IsSensitiveConfigKey))
@@ -555,6 +457,7 @@ internal static class ShellCommandGuard
                 subcommandSeen = true;
             }
             else if (!s_configReadOptions.Contains(arg)
+                && !arg.StartsWith("--file=", StringComparison.Ordinal)
                 && !arg.StartsWith("--type=", StringComparison.Ordinal)
                 && !arg.StartsWith("--default=", StringComparison.Ordinal))
             {
@@ -618,5 +521,5 @@ internal static class ShellCommandGuard
     }
 
     private static GuardDecision? GuardedPathsAmong(IEnumerable<string> paths, string cwd, GuardContext context) =>
-        paths.Any(p => IsGuardedPath(p, cwd, context)) ? s_protectedWrite : null;
+        paths.Any(p => GuardedPaths.IsGuardedToken(p, cwd, context)) ? s_protectedWrite : null;
 }

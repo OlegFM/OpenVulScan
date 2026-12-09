@@ -1,4 +1,5 @@
 using System.IO.Enumeration;
+using System.Text;
 
 namespace OpenVulScan;
 
@@ -37,8 +38,34 @@ internal static class GuardedPaths
     }
 
     /// <summary>
+    /// A command word as a path: its brace alternatives are expanded on the raw word first, then each is resolved and
+    /// checked ("{x/../,a}global.json" is "x/../global.json" and "aglobal.json"; resolving first would drop "{x/.." and
+    /// leave ",a}global.json"). Past the brace cap: guarded.
+    /// </summary>
+    public static bool IsGuardedToken(string token, string cwd, GuardContext context)
+    {
+        var alternatives = ShellBraces.Expand(token);
+        if (alternatives is null)
+        {
+            return true;
+        }
+
+        foreach (var alternative in alternatives)
+        {
+            var full = Resolve(alternative, cwd);
+            if (full is not null && IsGuarded(full, context))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// True for a protected file, the baseline, anything under the hooks directory, <c>.git/</c> or <c>.husky/</c>, a
-    /// <c>.../hooks/pre-commit</c> file, a glob that could match one of them, or a symlink whose final target is one.
+    /// <c>.../hooks/pre-commit</c> file, a glob (<c>* ? [...]</c>, <c>{a,b}</c>) that could match one of them, or a
+    /// symlink whose final target is one.
     /// </summary>
     public static bool IsGuarded(string fullPath, GuardContext context)
     {
@@ -46,6 +73,28 @@ internal static class GuardedPaths
         ArgumentNullException.ThrowIfNull(context);
 
         var path = Normalize(fullPath);
+        if (!path.Contains('{', StringComparison.Ordinal))
+        {
+            return IsExpandedGuarded(path, context);
+        }
+
+        // A full path built from a word ("dir/" + a source name) may still name several; past the cap: guarded.
+        var alternatives = ShellBraces.Expand(path);
+        return alternatives is null || alternatives.Any(a => IsExpandedGuarded(Normalize(FullPathOrSelf(a)), context));
+    }
+
+    /// <summary>
+    /// A UNC or device path (<c>//host/share</c>, <c>\\host\share</c>): the guard decides by name only and never touches
+    /// the file system there (a lookup on another host can take seconds).
+    /// </summary>
+    public static bool IsNetworkPath(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return path.Replace('\\', '/').StartsWith("//", StringComparison.Ordinal);
+    }
+
+    private static bool IsExpandedGuarded(string path, GuardContext context)
+    {
         if (path.AsSpan().IndexOfAny("*?[") >= 0)
         {
             return IsGlobGuarded(path, context);
@@ -56,7 +105,7 @@ internal static class GuardedPaths
             return true;
         }
 
-        var target = LinkTarget(fullPath);
+        var target = IsNetworkPath(path) ? null : LinkTarget(path);
         return target is not null && IsLiteralGuarded(Normalize(target), context);
     }
 
@@ -92,12 +141,20 @@ internal static class GuardedPaths
     }
 
     // A glob is guarded when its directory is, or when its name pattern matches a protected file, the baseline or an
-    // existing NuGet.config in that directory (so "rm bin/*" and "rm /tmp/x/*" stay allowed).
+    // existing NuGet.config in that directory (so "rm bin/*" and "rm /tmp/x/*" stay allowed). Bracket classes are read
+    // as "?" (FileSystemName knows only * and ?; matching more is the safe side). Globs in a directory segment are an
+    // accepted residual (R76).
     private static bool IsGlobGuarded(string pattern, GuardContext context)
     {
         var slash = pattern.LastIndexOf('/');
+        if (slash < 0)
+        {
+            return true; // not a full path, so it cannot be placed: fail closed
+        }
+
         var directory = pattern[..slash];
-        var namePattern = pattern[(slash + 1)..];
+        var originalName = pattern[(slash + 1)..];
+        var namePattern = SimplifyBracketClasses(originalName);
 
         if (IsLiteralGuarded(directory + "/x", context))
         {
@@ -112,15 +169,15 @@ internal static class GuardedPaths
         var inRepo = string.Equals(directory, root, Comparison) || RelativeTo(root, directory + "/x") is not null;
         if (inRepo)
         {
-            // A dot-directory glob (".g*", ".*") can match .git or .husky.
-            if (namePattern.StartsWith('.')
+            // A dot-directory glob (".g*", ".*", "[.]git") can match .git or .husky; "*" alone skips dot entries.
+            if ((originalName.StartsWith('.') || originalName.StartsWith('['))
                 && (FileSystemName.MatchesSimpleExpression(namePattern, ".git", ignoreCase: true)
                     || FileSystemName.MatchesSimpleExpression(namePattern, ".husky", ignoreCase: true)))
             {
                 return true;
             }
 
-            candidates = candidates.Concat(ExistingNuGetConfigs(directory));
+            candidates = candidates.Concat(IsNetworkPath(directory) ? [] : ExistingNuGetConfigs(directory));
         }
 
         foreach (var candidate in candidates)
@@ -152,6 +209,50 @@ internal static class GuardedPaths
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return [];
+        }
+    }
+
+    // "[abc]", "[!.]", "[]x]" become "?"; an unclosed "[" stays literal.
+    private static string SimplifyBracketClasses(string pattern)
+    {
+        var result = new StringBuilder(pattern.Length);
+        var lastClose = pattern.LastIndexOf(']');
+        for (var i = 0; i < pattern.Length; i++)
+        {
+            var close = pattern[i] == '[' && i < lastClose ? BracketClassEnd(pattern, i) : -1;
+            if (close < 0)
+            {
+                result.Append(pattern[i]);
+            }
+            else
+            {
+                result.Append('?');
+                i = close;
+            }
+        }
+
+        return result.ToString();
+    }
+
+    // The "]" that closes a class opened at "[": a "]" right after "[" or "[!" / "[^" belongs to the class.
+    private static int BracketClassEnd(string pattern, int open)
+    {
+        var i = open + 1;
+        i += i < pattern.Length && pattern[i] is '!' or '^' ? 1 : 0;
+        i += i < pattern.Length && pattern[i] == ']' ? 1 : 0;
+        return i < pattern.Length ? pattern.IndexOf(']', i) : -1;
+    }
+
+    // An expanded alternative may contain ".." segments ("{../global,x}.json").
+    private static string FullPathOrSelf(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return path;
         }
     }
 

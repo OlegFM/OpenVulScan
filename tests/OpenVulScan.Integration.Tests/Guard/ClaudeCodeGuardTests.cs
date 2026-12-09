@@ -1,0 +1,123 @@
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace OpenVulScan.Tests;
+
+public sealed class ClaudeCodeGuardTests
+{
+    private static string Hook(string tool, object input, string cwd) =>
+        JsonSerializer.Serialize(new { tool_name = tool, tool_input = input, cwd });
+
+    private static async Task<TempGitRepo> AdoptedRepoAsync()
+    {
+        var repo = await TempGitRepo.CreateAsync().ConfigureAwait(false);
+        repo.WriteFile(".openvulscan.json", "{ \"solution\": \"App.slnx\" }");
+        return repo;
+    }
+
+    private static string? Read(string path) => File.Exists(path) ? File.ReadAllText(path) : null;
+
+    [Fact]
+    public async Task NoConfigAllowsEverything()
+    {
+        using var repo = await TempGitRepo.CreateAsync();
+        var json = Hook("Bash", new { command = "git commit --no-verify -m x" }, repo.Root);
+
+        Assert.Null(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task BashDenyProducesHookJson()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Bash", new { command = "git commit --no-verify -m x" }, repo.Root);
+
+        var decision = await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None);
+
+        Assert.NotNull(decision);
+        var output = ClaudeCodeGuard.FormatDeny(decision);
+        using var document = JsonDocument.Parse(output);
+        var specific = document.RootElement.GetProperty("hookSpecificOutput");
+        Assert.Equal("PreToolUse", specific.GetProperty("hookEventName").GetString());
+        Assert.Equal("deny", specific.GetProperty("permissionDecision").GetString());
+        Assert.Equal(decision.Reason, specific.GetProperty("permissionDecisionReason").GetString());
+        Assert.Single(document.RootElement.EnumerateObject());
+        Assert.Equal(3, specific.EnumerateObject().Count());
+    }
+
+    [Fact]
+    public async Task PowerShellToolIsChecked()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("PowerShell", new { command = "git commit --no-verify -m x" }, repo.Root);
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task HarmlessBashIsAllowed()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Bash", new { command = "git status" }, repo.Root);
+
+        Assert.Null(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task EditOfConfigIsDenied()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook(
+            "Edit", new { file_path = Path.Combine(repo.Root, ".openvulscan.json"), old_string = "a", new_string = "b" }, repo.Root);
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task MalformedInputIsDenied()
+    {
+        var decision = await ClaudeCodeGuard.EvaluateAsync("{ not json", Read, CancellationToken.None);
+
+        Assert.NotNull(decision);
+        Assert.Contains("could not read", decision.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UnknownToolIsAllowed()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Read", new { file_path = Path.Combine(repo.Root, ".openvulscan.json") }, repo.Root);
+
+        Assert.Null(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ExecuteWritesDenyJsonWithoutBomAndExitsZero()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Bash", new { command = "git commit --no-verify -m x" }, repo.Root);
+        using var stdin = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        using var stdout = new MemoryStream();
+
+        var exit = await GuardCommand.ExecuteAsync(stdin, stdout, CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        var bytes = stdout.ToArray();
+        Assert.NotEmpty(bytes);
+        Assert.NotEqual(0xEF, bytes[0]);
+        Assert.Contains("\"permissionDecision\":\"deny\"", Encoding.UTF8.GetString(bytes), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecutePrintsNothingOnAllow()
+    {
+        using var stdin = new MemoryStream(Encoding.UTF8.GetBytes(Hook("Read", new { }, Path.GetTempPath())));
+        using var stdout = new MemoryStream();
+
+        var exit = await GuardCommand.ExecuteAsync(stdin, stdout, CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        Assert.Empty(stdout.ToArray());
+    }
+}

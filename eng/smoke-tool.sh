@@ -36,6 +36,12 @@ OVS=artifacts/tool/ovs
 ACTUAL=$("$OVS" --version)
 [ "$ACTUAL" = "$VERSION" ] || { echo "version mismatch: '$ACTUAL' != '$VERSION'" >&2; exit 1; }
 
+HELP=$("$OVS" --help)
+for command in gate hook guard; do
+    echo "$HELP" | grep -q "^  $command " || { echo "ovs --help lacks '$command'" >&2; exit 1; }
+done
+"$OVS" guard claude-code </dev/null | grep -q '"permissionDecision":"deny"' || { echo "guard claude-code did not deny empty input" >&2; exit 1; }
+
 RULES=$("$OVS" rules list --format json)
 echo "$RULES" | grep -q '"V3001"' || { echo "rules list lacks V3001" >&2; exit 1; }
 echo "$RULES" | grep -q '"V3080"' || { echo "rules list lacks V3080" >&2; exit 1; }

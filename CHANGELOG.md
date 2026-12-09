@@ -19,6 +19,12 @@ All notable changes to this project are documented in this file. The format is b
   adds are never suppressed, except lines a merge brings from the other parent. The text report
   goes to stderr; `--format json` writes JSON to stdout or `--output`. `--worktree` analyses the
   checked-out files (CI); `--policy-range <from>..<to>` adds the range's policy changes for review.
+- **`ovs guard claude-code`** — a Claude Code `PreToolUse` hook for repositories with `.openvulscan.json`.
+  It reads the tool call from stdin and prints a deny decision (UTF-8, no BOM, exit 0 always) for shell
+  commands that bypass the gate (`Bash`, `PowerShell`) and for `Edit`/`MultiEdit`/`Write` that touch the
+  config, tool pin, baseline, `.git`, hooks, or add silencing markers (`ovs:` directives,
+  `[SuppressMessage]`, `auto-generated`, `Compile Remove`) or drop a project from a solution. Input
+  it cannot read is denied.
 - **`ovs hook install` / `ovs hook uninstall`** — write or remove the git `pre-commit` hook that runs
   `dotnet ovs gate` (it honours `core.hooksPath` and linked worktrees). The hook skips repositories
   without `.openvulscan.json`, exits 2 with `dotnet tool restore` advice when the tool is not

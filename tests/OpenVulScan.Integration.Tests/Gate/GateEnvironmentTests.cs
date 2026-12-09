@@ -252,5 +252,6 @@ public sealed class GateEnvironmentTests
         var report = await RunGateAsync(temp, new GateOptions(temp.Root, Worktree: true, PolicyRange: null));
 
         Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
+        Assert.Contains("compile_commands.json", report.Notice, StringComparison.Ordinal);
     }
 }

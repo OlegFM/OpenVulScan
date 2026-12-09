@@ -62,4 +62,33 @@ public sealed class GatePolicyRangeTests
         Assert.Equal("not-adopted", absentAtFrom.Status);
         Assert.Equal(GateExitCode.Pass, absentAtFrom.ExitCode);
     }
+
+    [Fact]
+    public async Task UnresolvableRangeEndWithConfigDeletedOnDiskDidNotRun()
+    {
+        using var temp = await CreateAsync();
+        temp.DeleteFile(".openvulscan.json");
+        await HumanCommitAsync(temp, "human: drop the config");
+
+        var report = await RunGateAsync(temp, new GateOptions(temp.Root, Worktree: true, PolicyRange: "deadbeefdeadbeefdeadbeef..HEAD"));
+
+        Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("HEAD")]
+    [InlineData("..HEAD")]
+    [InlineData("HEAD..")]
+    [InlineData("HEAD...HEAD")]
+    public async Task MalformedRangeWithConfigDeletedOnDiskDidNotRun(string range)
+    {
+        using var temp = await CreateAsync();
+        temp.DeleteFile(".openvulscan.json");
+        await HumanCommitAsync(temp, "human: drop the config");
+
+        var report = await RunGateAsync(temp, new GateOptions(temp.Root, Worktree: true, PolicyRange: range));
+
+        Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
+        Assert.Contains("policy range unavailable", report.Notice, StringComparison.Ordinal);
+    }
 }

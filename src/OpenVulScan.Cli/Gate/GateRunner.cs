@@ -262,23 +262,30 @@ internal static class GateRunner
     /// </summary>
     private static async Task<GateReport> WorktreeMissingConfigAsync(GitRepository repo, string? range, CancellationToken ct)
     {
-        var notAdopted = new GateReport { Status = "not-adopted" };
-        var separator = range?.IndexOf("..", StringComparison.Ordinal) ?? -1;
-        if (range is null || separator <= 0 || separator + 2 >= range.Length)
+        if (range is null)
         {
-            return notAdopted;
+            return new GateReport { Status = "not-adopted" };
+        }
+
+        var separator = range.IndexOf("..", StringComparison.Ordinal);
+        if (separator <= 0 || separator + 2 >= range.Length || range.Contains("...", StringComparison.Ordinal))
+        {
+            return DidNotRun(new GateReport(), $"policy range unavailable: expected <from>..<to>, got '{range}'");
         }
 
         var from = range[..separator];
         var to = range[(separator + 2)..];
-        if (await repo.ReadCommitFileAsync(from, GateFileKinds.ConfigPath, ct).ConfigureAwait(false) is null)
-        {
-            return notAdopted;
-        }
 
+        // Both ends are resolved first: an unfetched <from> (shallow checkout) throws a GitException (exit 2) instead of
+        // reading as "the config is absent there", which would pass a range that deletes it.
         var input = await PolicyInputBuilder
             .BuildRangeAsync(repo, from, to, OpenVulScanConfigLoader.DefaultBaseline, [], ct)
             .ConfigureAwait(false);
+        if (await repo.ReadCommitFileAsync(from, GateFileKinds.ConfigPath, ct).ConfigureAwait(false) is null)
+        {
+            return new GateReport { Status = "not-adopted" };
+        }
+
         return DidNotRun(
             new GateReport { PolicyChangesForReview = PolicyChecker.Check(input) },
             $"config deleted in {range}: {GateFileKinds.ConfigPath} exists at {from} but is missing from the working tree");

@@ -73,7 +73,7 @@ public sealed class GatePolicyFlowTests
         using var error = new StringWriter();
 
         var exit = await GateCommand.ExecuteAsync(
-            Index(temp), "json", Path.Combine(temp.Root, "blocker", "gate.json"), error, s_ct);
+            () => Index(temp), "json", Path.Combine(temp.Root, "blocker", "gate.json"), error, s_ct);
 
         Assert.Equal(3, exit);
         Assert.Contains("Error: cannot write the JSON report", error.ToString(), StringComparison.Ordinal);
@@ -85,10 +85,29 @@ public sealed class GatePolicyFlowTests
         using var temp = await LightGateRepo.CreateAsync();
         using var error = new StringWriter();
 
-        var exit = await GateCommand.ExecuteAsync(Index(temp), "json", "bad\0name.json", error, s_ct);
+        var exit = await GateCommand.ExecuteAsync(() => Index(temp), "json", "bad\0name.json", error, s_ct);
 
         Assert.Equal(2, exit);
         Assert.StartsWith("Error: internal error: ", error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BrokenStderrKeepsExit3()
+    {
+        using var temp = await StageOnlyLinkAsync("160000");
+        using var error = new BrokenWriter();
+
+        var exit = await GateCommand.ExecuteAsync(() => Index(temp), "text", null, error, s_ct);
+
+        Assert.Equal(3, exit);
+    }
+
+    /// <summary>A stderr that has gone away.</summary>
+    private sealed class BrokenWriter : TextWriter
+    {
+        public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+
+        public override void Write(char value) => throw new IOException("stderr is closed");
     }
 
     /// <summary>The committed light repo with nothing staged but a <paramref name="mode"/> entry at <c>lib/link</c>.</summary>

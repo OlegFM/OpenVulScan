@@ -417,7 +417,8 @@ internal static class GateRunner
     /// <summary>
     /// Ruling R67 (merges, cherry-picks, reverts): of <paramref name="added"/>, only the lines that are also added
     /// against every other parent — a line that comes from the merged branch keeps its human suppression. A parent
-    /// whose lines cannot be trusted (no file there, UTF-16/32, a lone CR or a Unicode line break) removes nothing.
+    /// whose lines cannot be trusted (no file at the same path, a rename or copy pairing (R70), UTF-16/32, a lone CR
+    /// or a Unicode line break) removes nothing.
     /// </summary>
     private static async Task<IReadOnlySet<int>> AddedAgainstOtherParentsAsync(
         GitRepository repo,
@@ -436,7 +437,14 @@ internal static class GateRunner
         foreach (var (rev, changes) in otherParents)
         {
             var lineChanges = changes.GetValueOrDefault(path);
-            var parentBlob = await repo.ReadCommitBlobAsync(rev, lineChanges?.OldPath ?? path, ct).ConfigureAwait(false);
+            if (lineChanges?.OldPath is { } oldPath && !string.Equals(oldPath, path, StringComparison.Ordinal))
+            {
+                // Ruling R70: a rename or copy pairing can bring content from another kind of file or an excluded
+                // path (as R22 guards for the HEAD diff); such a parent removes nothing.
+                continue;
+            }
+
+            var parentBlob = await repo.ReadCommitBlobAsync(rev, path, ct).ConfigureAwait(false);
             if (parentBlob is null || parentBlob.WideEncoding)
             {
                 continue;

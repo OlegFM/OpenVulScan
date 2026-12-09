@@ -39,14 +39,15 @@ internal sealed class GateCommand : Command
                 var error = new StreamWriter(stderr, s_utf8, bufferSize: -1, leaveOpen: true) { AutoFlush = true };
                 await using (error.ConfigureAwait(false))
                 {
-                    var options = new GateOptions(
-                        Directory.GetCurrentDirectory(),
-                        parse.GetValueForOption(worktreeOption),
-                        parse.GetValueForOption(policyRangeOption),
-                        ChangeCurrentDirectory: true,
-                        Progress: error);
+                    var worktree = parse.GetValueForOption(worktreeOption);
+                    var policyRange = parse.GetValueForOption(policyRangeOption);
                     context.ExitCode = await ExecuteAsync(
-                        options,
+                        () => new GateOptions(
+                            Directory.GetCurrentDirectory(),
+                            worktree,
+                            policyRange,
+                            ChangeCurrentDirectory: true,
+                            Progress: error),
                         parse.GetValueForOption(formatOption) ?? "text",
                         parse.GetValueForOption(outputOption),
                         error,
@@ -58,18 +59,20 @@ internal sealed class GateCommand : Command
 
     /// <summary>
     /// The command without the console: the text report and errors go to <paramref name="error"/>. Ruling R68: any
-    /// failure outside the runner (output path, formatting, writing) is exit 2, or 3 when the report says 3.
+    /// failure outside the runner (options such as the current directory, output path, formatting, writing) is
+    /// exit 2, or 3 when the report says 3.
     /// </summary>
     internal static async Task<int> ExecuteAsync(
-        GateOptions options, string format, string? output, TextWriter error, CancellationToken ct)
+        Func<GateOptions> createOptions, string format, string? output, TextWriter error, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(createOptions);
         ArgumentNullException.ThrowIfNull(format);
         ArgumentNullException.ThrowIfNull(error);
 
         GateReport? report = null;
         try
         {
+            var options = createOptions();
             var json = string.Equals(format, "json", StringComparison.OrdinalIgnoreCase);
             var usage = !json && !string.Equals(format, "text", StringComparison.OrdinalIgnoreCase)
                 ? $"invalid format '{format}'. Valid values: text, json."
@@ -100,7 +103,15 @@ internal sealed class GateCommand : Command
 #pragma warning disable CA1031 // The gate fails closed: a failure outside the runner is never a pass (exit 2, or the report's 3).
         catch (Exception ex)
         {
-            await error.WriteLineAsync("Error: " + GateRunner.InternalError(ex)).ConfigureAwait(false);
+            try
+            {
+                await error.WriteLineAsync("Error: " + GateRunner.InternalError(ex)).ConfigureAwait(false);
+            }
+            catch (Exception writeFailure) when (writeFailure is IOException or ObjectDisposedException)
+            {
+                // stderr is gone (e.g. a closed pipe); the exit code still carries the outcome.
+            }
+
             return OutputFailureExitCode(report);
         }
 #pragma warning restore CA1031

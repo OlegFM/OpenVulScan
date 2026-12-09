@@ -183,6 +183,74 @@ public sealed class GateFormatterTests
     }
 
     [Fact]
+    public void TextDidNotRunListsFailsMessages()
+    {
+        var text = GateTextFormatter.Format(new GateReport
+        {
+            Status = "did-not-run",
+            Notice = "the solution failed to load twice: first",
+            Fails = ["first", "second"],
+        });
+
+        Assert.Contains("  Messages:\n    first\n    second\n", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TextDidNotRunListsNonBlockingCompileErrors()
+    {
+        var text = GateTextFormatter.Format(new GateReport
+        {
+            Status = "did-not-run",
+            Notice = "compile errors exist at HEAD",
+            CompileErrors = [new GateCompileError("CS0103", "missing x", "src\\A.cs", 5, 9, false, true)],
+        });
+
+        Assert.Contains("  Compile errors:\n", text, StringComparison.Ordinal);
+        Assert.Contains(
+            "  src/A.cs:5:9 CS0103 missing x (this file has unstaged changes; the gate checks the staged version)\n",
+            text,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TextShowsNoticeOnPolicyViolationAndPass()
+    {
+        var violation = GateTextFormatter.Format(new GateReport
+        {
+            Status = "policy-violation",
+            Notice = "config parse error",
+            PolicyViolations = [new PolicyViolation(PolicyViolationKind.BaselineGrew, "b.tsv", null, "d")],
+        });
+        var passed = GateTextFormatter.Format(new GateReport { Status = "passed", Notice = "policy range unavailable: x" });
+
+        Assert.Contains("ℹ config parse error\n", violation, StringComparison.Ordinal);
+        Assert.Contains("ℹ policy range unavailable: x\n", passed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TextUnknownStatusThrows()
+    {
+        Assert.Throws<ArgumentException>(() => GateTextFormatter.Format(new GateReport { Status = "bogus" }));
+    }
+
+    [Fact]
+    public void TextListsOrphanMatches()
+    {
+        var report = Blocked(Finding()) with
+        {
+            OrphanMatches = [new GateOrphanMatch("V3080", "src\\New.cs", 7, "src\\Old.cs")],
+        };
+
+        var text = GateTextFormatter.Format(report);
+
+        Assert.Contains(
+            "ℹ 1 finding matched baseline entries of files that no longer exist in the index (treated as renames):\n"
+            + "  V3080 src/New.cs:7 (baseline: src/Old.cs)\n",
+            text,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task JsonContainsSpecFields()
     {
         var report = Blocked(Finding()) with
@@ -193,6 +261,7 @@ public sealed class GateFormatterTests
             PolicyChangesForReview = [new PolicyViolation(PolicyViolationKind.EnableBlockRemoved, "c.cs", 3, "e")],
             Fails = ["f"],
             NotAnalyzedFiles = ["n.cs"],
+            OrphanMatches = [new GateOrphanMatch("V3080", "a\\b.cs", 4, "old\\b.cs")],
         };
 
         using var doc = await ParseAsync(report);
@@ -202,7 +271,7 @@ public sealed class GateFormatterTests
         {
             "status", "exitCode", "notice", "remedy", "solution", "gateRules", "baselineEntries", "baselinedCount",
             "newFindings", "compileErrors", "policyViolations", "fails", "staleBaselineEntries", "notAnalyzedFiles",
-            "policyChangesForReview",
+            "policyChangesForReview", "orphanMatches",
         })
         {
             Assert.True(root.TryGetProperty(name, out _), name);
@@ -220,6 +289,11 @@ public sealed class GateFormatterTests
             Assert.True(finding.TryGetProperty(name, out _), name);
         }
 
+        var orphan = root.GetProperty("orphanMatches")[0];
+        Assert.Equal("V3080", orphan.GetProperty("ruleId").GetString());
+        Assert.Equal("a/b.cs", orphan.GetProperty("path").GetString());
+        Assert.Equal(4, orphan.GetProperty("line").GetInt32());
+        Assert.Equal("old/b.cs", orphan.GetProperty("baselinePath").GetString());
         var error = root.GetProperty("compileErrors")[0];
         Assert.True(error.GetProperty("blocking").GetBoolean());
         Assert.False(error.GetProperty("hasUnstagedChanges").GetBoolean());

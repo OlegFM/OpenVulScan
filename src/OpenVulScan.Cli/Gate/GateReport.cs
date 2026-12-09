@@ -30,6 +30,9 @@ internal sealed record GateCompileError(
     bool Blocking,
     bool HasUnstagedChanges);
 
+/// <summary>A finding matched a baseline entry of a file that no longer exists in the index (treated as a rename).</summary>
+internal sealed record GateOrphanMatch(string RuleId, string Path, int Line, string BaselinePath);
+
 /// <summary>
 /// Everything the gate decided. <see cref="Status"/> is one of passed, fast-path, not-adopted, blocked,
 /// did-not-run, policy-violation. Paths are repo-relative; the writers normalise separators to '/'.
@@ -67,6 +70,8 @@ internal sealed record GateReport
     public IReadOnlyList<string> NotAnalyzedFiles { get; init; } = [];
 
     public IReadOnlyList<PolicyViolation> PolicyChangesForReview { get; init; } = [];
+
+    public IReadOnlyList<GateOrphanMatch> OrphanMatches { get; init; } = [];
 }
 
 internal static class GateExitCodes

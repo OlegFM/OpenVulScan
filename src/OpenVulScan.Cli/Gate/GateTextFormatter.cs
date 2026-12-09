@@ -23,9 +23,11 @@ internal static class GateTextFormatter
         {
             case "fast-path":
                 Line(sb, "✓ OpenVulScan gate: no C# or project changes staged — skipped");
+                AppendNotice(sb, report);
                 return sb.ToString();
             case "not-adopted":
                 Line(sb, "OpenVulScan gate: not adopted on this branch (no .openvulscan.json) — skipped");
+                AppendNotice(sb, report);
                 return sb.ToString();
             case "did-not-run":
                 Line(sb, "✗ OpenVulScan gate: analysis did not run — " + report.Notice);
@@ -33,6 +35,9 @@ internal static class GateTextFormatter
                 {
                     Line(sb, "Fix for the human: " + report.Remedy);
                 }
+
+                AppendMessages(sb, report, cap);
+                AppendAllCompileErrors(sb, report, cap);
 
                 Line(
                     sb,
@@ -52,13 +57,20 @@ internal static class GateTextFormatter
                 AppendFindings(sb, report, cap);
                 AppendPolicyParagraph(sb);
                 break;
-            default:
+            case "passed":
                 Line(
                     sb,
                     string.Create(
                         CultureInfo.InvariantCulture,
                         $"✓ OpenVulScan gate: passed (vetted rules: {report.GateRules.Count}, baseline: {report.BaselineEntries} entries)"));
                 break;
+            default:
+                throw new ArgumentException("Unknown gate status: " + report.Status, nameof(report));
+        }
+
+        if (report.Status != "did-not-run")
+        {
+            AppendNotice(sb, report);
         }
 
         AppendReview(sb, report, cap);
@@ -138,11 +150,7 @@ internal static class GateTextFormatter
             Line(sb, "  Compile errors this commit causes:");
             foreach (var e in blockingErrors.Take(cap))
             {
-                var where = e.Path is null ? string.Empty : Location(e.Path, e.Line, e.Column) + " ";
-                var suffix = e.HasUnstagedChanges
-                    ? " (this file has unstaged changes; the gate checks the staged version)"
-                    : string.Empty;
-                Line(sb, $"  {where}{e.Id} {e.Message}{suffix}");
+                Line(sb, CompileErrorLine(e));
             }
 
             AppendMore(sb, blockingErrors.Count, cap);
@@ -158,6 +166,55 @@ internal static class GateTextFormatter
         }
 
         return blockingErrors.Count > 0 || report.NewFindings.Count > 0;
+    }
+
+    private static string CompileErrorLine(GateCompileError e)
+    {
+        var where = e.Path is null ? string.Empty : Location(e.Path, e.Line, e.Column) + " ";
+        var suffix = e.HasUnstagedChanges
+            ? " (this file has unstaged changes; the gate checks the staged version)"
+            : string.Empty;
+        return $"  {where}{e.Id} {e.Message}{suffix}";
+    }
+
+    private static void AppendMessages(StringBuilder sb, GateReport report, int cap)
+    {
+        if (report.Fails.Count == 0)
+        {
+            return;
+        }
+
+        Line(sb, "  Messages:");
+        foreach (var m in report.Fails.Take(cap))
+        {
+            Line(sb, "    " + m);
+        }
+
+        AppendMore(sb, report.Fails.Count, cap);
+    }
+
+    private static void AppendAllCompileErrors(StringBuilder sb, GateReport report, int cap)
+    {
+        if (report.CompileErrors.Count == 0)
+        {
+            return;
+        }
+
+        Line(sb, "  Compile errors:");
+        foreach (var e in report.CompileErrors.Take(cap))
+        {
+            Line(sb, CompileErrorLine(e));
+        }
+
+        AppendMore(sb, report.CompileErrors.Count, cap);
+    }
+
+    private static void AppendNotice(StringBuilder sb, GateReport report)
+    {
+        if (!string.IsNullOrEmpty(report.Notice))
+        {
+            Line(sb, "ℹ " + report.Notice);
+        }
     }
 
     private static void AppendFindingList(StringBuilder sb, List<GateFinding> findings, int cap)
@@ -199,6 +256,22 @@ internal static class GateTextFormatter
 
     private static void AppendInfo(StringBuilder sb, GateReport report, int cap)
     {
+        if (report.OrphanMatches.Count > 0 && report.Status != "did-not-run")
+        {
+            var n = report.OrphanMatches.Count;
+            Line(
+                sb,
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"ℹ {n} {(n == 1 ? "finding" : "findings")} matched baseline entries of files that no longer exist in the index (treated as renames):"));
+            foreach (var o in report.OrphanMatches.Take(cap))
+            {
+                Line(sb, $"  {o.RuleId} {Location(o.Path, o.Line, null)} (baseline: {Slash(o.BaselinePath)})");
+            }
+
+            AppendMore(sb, n, cap);
+        }
+
         if (report.StaleBaselineEntries > 0)
         {
             var n = report.StaleBaselineEntries;

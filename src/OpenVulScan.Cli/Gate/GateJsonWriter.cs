@@ -55,6 +55,13 @@ internal static class GateJsonWriter
             report.StaleBaselineEntries,
             NotAnalyzedFiles = report.NotAnalyzedFiles.Select(GateTextFormatter.Slash).ToList(),
             PolicyChangesForReview = report.PolicyChangesForReview.Select(Violation).ToList(),
+            OrphanMatches = report.OrphanMatches.Select(o => new
+            {
+                o.RuleId,
+                Path = GateTextFormatter.Slash(o.Path),
+                o.Line,
+                BaselinePath = GateTextFormatter.Slash(o.BaselinePath),
+            }).ToList(),
         };
 
         await JsonSerializer.SerializeAsync(stream, output, s_options, ct).ConfigureAwait(false);

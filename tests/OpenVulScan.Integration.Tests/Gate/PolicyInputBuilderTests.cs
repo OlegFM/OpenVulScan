@@ -1,0 +1,251 @@
+using Xunit;
+
+namespace OpenVulScan.Tests;
+
+public sealed class PolicyInputBuilderTests
+{
+    private const string Baseline = ".openvulscan/baseline.tsv";
+
+    private static readonly CancellationToken s_ct = CancellationToken.None;
+
+    private static string Lines(params string[] lines) => string.Join('\n', lines) + "\n";
+
+    private static async Task<GitRepository> OpenAsync(TempGitRepo temp)
+    {
+        var repo = await GitRepository.OpenAsync(temp.Root, null, s_ct).ConfigureAwait(false);
+        Assert.NotNull(repo);
+        return repo;
+    }
+
+    private static async Task<PolicyInput> BuildStagedAsync(TempGitRepo temp, params string[] exclude) =>
+        await PolicyInputBuilder.BuildStagedAsync(await OpenAsync(temp).ConfigureAwait(false), Baseline, exclude, s_ct)
+            .ConfigureAwait(false);
+
+    private static List<(PolicyViolationKind Kind, string Path, int? Line)> Summary(
+        IReadOnlyList<PolicyViolation> violations) =>
+        violations.Select(v => (v.Kind, v.Path, v.Line)).ToList();
+
+    private static List<(PolicyViolationKind Kind, string Path, int? Line)> Expect(
+        params (PolicyViolationKind Kind, string Path, int? Line)[] items) => [.. items];
+
+    private static readonly string s_suppressedAtThree = Lines(
+        "class C", "{", "    // ovs:disable-next-line V3080", "    int a;", "    int b;", "    int c;", "    int d;",
+        "    int e;", "    int f;", "    int g;", "    int h;", "}");
+
+    [Fact]
+    public async Task StagedInputMarksMovedSuppression()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("src/C.cs", s_suppressedAtThree);
+        await temp.CommitAllAsync("init");
+        temp.WriteFile(
+            "src/C.cs",
+            Lines(
+                "class C", "{", "    int a;", "    int b;", "    int c;", "    int d;", "    int e;", "    int f;",
+                "    int g;", "    // ovs:disable-next-line V3080", "    int h;", "}"));
+        await temp.GitAsync("add", "src/C.cs");
+
+        var input = await BuildStagedAsync(temp);
+
+        var file = Assert.Single(input.Files);
+        Assert.Equal(s_suppressedAtThree, file.OldText);
+        Assert.Equal([10], file.AddedLines.Order());
+        Assert.Equal([3], file.RemovedLines.Order());
+        Assert.Empty(file.OtherParentTexts);
+        Assert.Contains("src/C.cs", input.NewSidePaths);
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 10)),
+            Summary(PolicyChecker.Check(input)));
+    }
+
+    [Fact]
+    public async Task ReindentedSuppressionIsNotViolation()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile(
+            "src/C.cs",
+            Lines(
+                "namespace App",
+                "{",
+                "    class C",
+                "    {",
+                "        void M()",
+                "        {",
+                "            // ovs:disable-next-line V3080",
+                "            Foo();",
+                "        }",
+                "    }",
+                "}"));
+        await temp.CommitAllAsync("init");
+
+        // File-scoped namespace: the suppression sits at member level, so its indentation shrinks from 12 to 8
+        // spaces. The policy diff ignores changes in the amount of whitespace (A9); a line whose indentation goes
+        // from zero to non-zero (type level, 4 -> 0) would still count as added, so that case is not tested here.
+        temp.WriteFile(
+            "src/C.cs",
+            Lines(
+                "namespace App;",
+                "",
+                "class C",
+                "{",
+                "    void M()",
+                "    {",
+                "        // ovs:disable-next-line V3080",
+                "        Foo();",
+                "    }",
+                "}"));
+        await temp.GitAsync("add", "src/C.cs");
+
+        var input = await BuildStagedAsync(temp);
+
+        var file = Assert.Single(input.Files);
+        Assert.DoesNotContain(7, file.AddedLines);
+        Assert.Empty(PolicyChecker.Check(input));
+    }
+
+    [Fact]
+    public async Task ExcludedPathIsIgnored()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("src/A.cs", "class A { }\n");
+        await temp.CommitAllAsync("init");
+        temp.WriteFile("tests/Fixtures/F.cs", Lines("// ovs:disable-block", "class F { }"));
+        await temp.GitAsync("add", "-A");
+
+        var input = await BuildStagedAsync(temp, "tests/Fixtures/**");
+
+        Assert.Empty(input.Files);
+        Assert.Empty(PolicyChecker.Check(input));
+        Assert.Single((await BuildStagedAsync(temp)).Files);
+    }
+
+    [Fact]
+    public async Task ExcludedProtectedFileAndBaselineAreStillChecked()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile(".openvulscan.json", "{}\n");
+        temp.WriteFile("global.json", "{}\n");
+        temp.WriteFile(Baseline, Lines("# OpenVulScan baseline v2", "V3080\tsrc/A.cs\t1\t1\tABCD1234"));
+        await temp.CommitAllAsync("init");
+        temp.WriteFile(".openvulscan.json", "{ \"exclude\": [\"**\"] }\n");
+        temp.WriteFile("global.json", "{ \"sdk\": { \"version\": \"10.0.100\" } }\n");
+        temp.WriteFile(
+            Baseline,
+            Lines("# OpenVulScan baseline v2", "V3080\tsrc/A.cs\t1\t1\tABCD1234", "V3080\tsrc/B.cs\t1\t1\t0000FFFF"));
+        await temp.GitAsync("add", "-A");
+
+        var violations = PolicyChecker.Check(await BuildStagedAsync(temp, "**", "**/*.json", ".openvulscan/**"));
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.ProtectedFileChanged, ".openvulscan.json", null),
+                (PolicyViolationKind.BaselineGrew, Baseline, null),
+                (PolicyViolationKind.ProtectedFileChanged, "global.json", null)),
+            Summary(violations));
+    }
+
+    [Fact]
+    public async Task ExcludedPropsFileIsStillChecked()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("eng/common.props", Lines("<Project>", "</Project>"));
+        await temp.CommitAllAsync("init");
+        temp.WriteFile(
+            "eng/common.props",
+            Lines("<Project>", "  <ItemGroup>", "    <Compile Remove=\"Legacy/**\" />", "  </ItemGroup>", "</Project>"));
+        await temp.GitAsync("add", "-A");
+
+        var violations = PolicyChecker.Check(await BuildStagedAsync(temp, "eng/**"));
+
+        Assert.Equal(Expect((PolicyViolationKind.SilencingRouteAdded, "eng/common.props", 3)), Summary(violations));
+    }
+
+    [Fact]
+    public async Task RenameFromExcludedPathCountsAsAdded()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile(
+            "tests/Fixtures/Foo.cs",
+            Lines("// ovs:disable-block", "class Foo", "{", "    void M() { }", "}"));
+        await temp.CommitAllAsync("fixture");
+        Directory.CreateDirectory(Path.Combine(temp.Root, "src"));
+        await temp.GitAsync("mv", "tests/Fixtures/Foo.cs", "src/Foo.cs");
+
+        var input = await BuildStagedAsync(temp, "tests/Fixtures/**");
+
+        var file = Assert.Single(input.Files);
+        Assert.Equal(new GitChange('R', "src/Foo.cs", "tests/Fixtures/Foo.cs"), file.Change);
+        Assert.Null(file.OldText);
+        Assert.Equal([1, 2, 3, 4, 5], file.AddedLines.Order());
+        Assert.Empty(file.RemovedLines);
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/Foo.cs", 1)),
+            Summary(PolicyChecker.Check(input)));
+    }
+
+    [Fact]
+    public async Task RenameFromNonCSharpFileCountsAsAdded()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("notes.txt", Lines("// ovs:disable-block", "class Foo", "{", "    void M() { }", "}"));
+        await temp.CommitAllAsync("notes");
+        Directory.CreateDirectory(Path.Combine(temp.Root, "src", "App"));
+        await temp.GitAsync("mv", "notes.txt", "src/App/Foo.cs");
+
+        var input = await BuildStagedAsync(temp);
+
+        var file = Assert.Single(input.Files);
+        Assert.Equal("notes.txt", file.Change.OldPath);
+        Assert.Null(file.OldText);
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/App/Foo.cs", 1)),
+            Summary(PolicyChecker.Check(input)));
+    }
+
+    [Fact]
+    public async Task MergeInputCarriesOtherParentTexts()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("src/A.cs", Lines("class A", "{", "    void M() { }", "}"));
+        temp.WriteFile("src/B.cs", "class B { }\n");
+        await temp.CommitAllAsync("init");
+        await temp.GitAsync("checkout", "-q", "-b", "feature");
+        var theirs = Lines("class A", "{", "    // ovs:disable-next-line V3080", "    void M() { }", "}");
+        temp.WriteFile("src/A.cs", theirs);
+        await temp.CommitAllAsync("human suppression");
+        await temp.GitAsync("checkout", "-q", "master");
+        temp.WriteFile("src/B.cs", "class B { int x; }\n");
+        await temp.CommitAllAsync("other work");
+        await temp.GitAsync("merge", "-q", "--no-ff", "--no-commit", "feature");
+
+        var input = await BuildStagedAsync(temp);
+
+        var file = Assert.Single(input.Files);
+        Assert.Equal("src/A.cs", file.Change.Path);
+        Assert.Equal([3], file.AddedLines.Order());
+        Assert.Equal([theirs], file.OtherParentTexts);
+        Assert.Empty(PolicyChecker.Check(input));
+    }
+
+    [Fact]
+    public async Task RangeInputMarksAddedSuppression()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("src/A.cs", Lines("class A", "{", "}"));
+        await temp.CommitAllAsync("init");
+        temp.WriteFile("src/A.cs", Lines("class A", "{", "    // ovs:disable V3080", "}"));
+        temp.WriteFile("docs/readme.md", "text\n");
+        await temp.CommitAllAsync("suppress");
+        var repo = await OpenAsync(temp);
+
+        var input = await PolicyInputBuilder.BuildRangeAsync(repo, "HEAD~1", "HEAD", Baseline, [], s_ct);
+
+        var file = Assert.Single(input.Files);
+        Assert.Equal(Lines("class A", "{", "}"), file.OldText);
+        Assert.Empty(file.OtherParentTexts);
+        Assert.Equal(["docs/readme.md", "src/A.cs"], input.NewSidePaths.Order(StringComparer.Ordinal));
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/A.cs", 3)),
+            Summary(PolicyChecker.Check(input)));
+    }
+}

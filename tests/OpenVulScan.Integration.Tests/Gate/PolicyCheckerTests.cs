@@ -1,0 +1,468 @@
+using Xunit;
+
+namespace OpenVulScan.Tests;
+
+public sealed class PolicyCheckerTests
+{
+    private const string Baseline = ".openvulscan/baseline.tsv";
+
+    private const string RestoreConfig = "git restore --source=HEAD --staged --worktree -- .openvulscan.json";
+
+    private const string RestoreBaseline = "git restore --source=HEAD --staged --worktree -- " + Baseline;
+
+    private static string Lines(params string[] lines) => string.Join('\n', lines) + "\n";
+
+    private static PolicyFileInput Change(
+        string path,
+        string? oldText,
+        string? newText,
+        int[]? added = null,
+        int[]? removed = null,
+        char status = 'M',
+        string? oldPath = null,
+        string?[]? others = null) =>
+        new(
+            new GitChange(status, path, oldPath),
+            oldText,
+            newText,
+            (added ?? []).ToHashSet(),
+            (removed ?? []).ToHashSet(),
+            others ?? []);
+
+    private static IReadOnlyList<PolicyViolation> Check(params PolicyFileInput[] files) =>
+        CheckWithPaths([], files);
+
+    private static IReadOnlyList<PolicyViolation> CheckWithPaths(string[] newSidePaths, params PolicyFileInput[] files) =>
+        PolicyChecker.Check(new PolicyInput(files, Baseline, newSidePaths.ToHashSet(StringComparer.Ordinal)));
+
+    private static List<(PolicyViolationKind Kind, string Path, int? Line)> Summary(
+        IReadOnlyList<PolicyViolation> violations) =>
+        violations.Select(v => (v.Kind, v.Path, v.Line)).ToList();
+
+    private static List<(PolicyViolationKind Kind, string Path, int? Line)> Expect(
+        params (PolicyViolationKind Kind, string Path, int? Line)[] items) => [.. items];
+
+    // ---- suppressions ----------------------------------------------------------------------------------------
+
+    private static readonly string s_plainClass = Lines("class C", "{", "    void M() { }", "}");
+
+    private static readonly string s_suppressedClass =
+        Lines("class C", "{", "    // ovs:disable-next-line V3080", "    void M() { }", "}");
+
+    [Fact]
+    public void AddedSuppressionIsViolation()
+    {
+        var violations = Check(Change("src/C.cs", s_plainClass, s_suppressedClass, added: [3]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 3)), Summary(violations));
+        Assert.Contains("// ovs:disable-next-line V3080", violations[0].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MovedSuppressionIsViolation()
+    {
+        var old = Lines(
+            "class C", "{", "    // ovs:disable-next-line V3080", "    int a;", "    int b;", "    int c;", "    int d;",
+            "    int e;", "    int f;", "    int g;", "    int h;", "}");
+        var moved = Lines(
+            "class C", "{", "    int a;", "    int b;", "    int c;", "    int d;", "    int e;", "    int f;",
+            "    int g;", "    // ovs:disable-next-line V3080", "    int h;", "}");
+
+        var violations = Check(Change("src/C.cs", old, moved, added: [10], removed: [3]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 10)), Summary(violations));
+    }
+
+    [Fact]
+    public void UnchangedSuppressionIsNotViolation()
+    {
+        var edited = Lines(
+            "class C", "{", "    // ovs:disable-next-line V3080", "    void M() { }", "    void N() { }", "}");
+
+        Assert.Empty(Check(Change("src/C.cs", s_suppressedClass, edited, added: [5])));
+    }
+
+    [Fact]
+    public void RemovingSuppressionIsAllowed()
+    {
+        Assert.Empty(Check(Change("src/C.cs", s_suppressedClass, s_plainClass, removed: [3])));
+    }
+
+    // ---- enable-block removal (A4) ---------------------------------------------------------------------------
+
+    private static readonly string s_block = Lines(
+        "// ovs:disable-block V3080", "class C", "{", "}", "// ovs:enable-block V3080", "class D { }");
+
+    [Fact]
+    public void RemovedEnableBlockIsViolation()
+    {
+        var withoutEnable = Lines("// ovs:disable-block V3080", "class C", "{", "}", "class D { }");
+
+        var violations = Check(Change("src/C.cs", s_block, withoutEnable, removed: [5]));
+
+        Assert.Equal(Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 5)), Summary(violations));
+        Assert.Empty(Check(Change("src/C.cs", s_block, null, removed: [1, 2, 3, 4, 5, 6], status: 'D')));
+    }
+
+    [Fact]
+    public void RemovingWholeDisableEnablePairIsAllowed()
+    {
+        var withoutPair = Lines("class C", "{", "}", "class D { }");
+
+        Assert.Empty(Check(Change("src/C.cs", s_block, withoutPair, removed: [1, 5])));
+    }
+
+    [Fact]
+    public void RemovingUnpairedEnableBlockIsAllowed()
+    {
+        var old = Lines("class C", "{", "}", "// ovs:enable-block V3080", "class D { }");
+        var edited = Lines("class C", "{", "}", "class D { }");
+
+        Assert.Empty(Check(Change("src/C.cs", old, edited, removed: [4])));
+    }
+
+    [Fact]
+    public void RemovingEnableAndNextDisableIsViolation()
+    {
+        var old = Lines(
+            "// ovs:disable-block V3080", "class A", "{", "}", "// ovs:enable-block V3080",
+            "class B", "{", "}", "", "// ovs:disable-block V3080",
+            "class C", "{", "}", "", "// ovs:enable-block V3080",
+            "class D { }");
+        var edited = Lines(
+            "// ovs:disable-block V3080", "class A", "{", "}",
+            "class B", "{", "}", "",
+            "class C", "{", "}", "", "// ovs:enable-block V3080",
+            "class D { }");
+
+        var violations = Check(Change("src/C.cs", old, edited, removed: [5, 10]));
+
+        Assert.Equal(Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 5)), Summary(violations));
+    }
+
+    // ---- other parents (A2) ----------------------------------------------------------------------------------
+
+    [Fact]
+    public void MergeLinePresentInOtherParentIsNotAdded()
+    {
+        Assert.Empty(Check(Change("src/C.cs", s_plainClass, s_suppressedClass, added: [3], others: [s_suppressedClass])));
+        Assert.Single(Check(Change("src/C.cs", s_plainClass, s_suppressedClass, added: [3], others: [s_plainClass])));
+    }
+
+    [Fact]
+    public void MergeEnableBlockRemovedOnOtherBranchIsAllowed()
+    {
+        var withoutEnable = Lines("// ovs:disable-block V3080", "class C", "{", "}", "class D { }");
+
+        Assert.Empty(Check(Change("src/C.cs", s_block, withoutEnable, removed: [5], others: [withoutEnable])));
+        Assert.Single(Check(Change("src/C.cs", s_block, withoutEnable, removed: [5], others: [s_block])));
+    }
+
+    // ---- disable-next-line retargeting (R23) -----------------------------------------------------------------
+
+    private static readonly string s_nextLine = Lines(
+        "class C", "{", "    void M()", "    {", "        // ovs:disable-next-line V3080", "        a.Foo();",
+        "        b.Bar();", "    }", "}");
+
+    [Fact]
+    public void DeletingDisableNextLineTargetIsViolation()
+    {
+        var retargeted = Lines(
+            "class C", "{", "    void M()", "    {", "        // ovs:disable-next-line V3080", "        b.Bar();",
+            "    }", "}");
+
+        var violations = Check(Change("src/C.cs", s_nextLine, retargeted, removed: [6]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 5)), Summary(violations));
+        Assert.Contains("retargeted", violations[0].Detail, StringComparison.Ordinal);
+        Assert.Empty(Check(Change("src/C.cs", s_nextLine, retargeted, removed: [6], others: [retargeted])));
+    }
+
+    [Fact]
+    public void EditingDisableNextLineTargetIsAllowed()
+    {
+        var edited = Lines(
+            "class C", "{", "    void M()", "    {", "        // ovs:disable-next-line V3080", "        a.Foo(1);",
+            "        b.Bar();", "    }", "}");
+
+        Assert.Empty(Check(Change("src/C.cs", s_nextLine, edited, added: [6], removed: [6])));
+    }
+
+    // ---- preprocessor around enable-blocks (R24) -------------------------------------------------------------
+
+    [Fact]
+    public void WrappingEnableBlockInIfIsViolation()
+    {
+        var old = Lines("// ovs:disable-block V3080", "class C { }", "// ovs:enable-block V3080", "class D { }");
+        var wrapped = Lines(
+            "// ovs:disable-block V3080", "class C { }", "#if NEVER", "// ovs:enable-block V3080", "#endif",
+            "class D { }");
+        var unrelated = Lines("class C { }", "#if DEBUG", "class D { }", "#endif");
+
+        var violations = Check(Change("src/C.cs", old, wrapped, added: [3, 5]));
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.SilencingRouteAdded, "src/C.cs", 3),
+                (PolicyViolationKind.SilencingRouteAdded, "src/C.cs", 5)),
+            Summary(violations));
+        Assert.Empty(Check(Change("src/D.cs", Lines("class C { }", "class D { }"), unrelated, added: [2, 4])));
+    }
+
+    // ---- other silencing routes ------------------------------------------------------------------------------
+
+    [Fact]
+    public void AddedAutoGeneratedMarkerIsViolation()
+    {
+        var generated = Lines("// <auto-generated/>", "namespace N;", "class G { }");
+        var headerMention = Lines("// Formerly <auto-generated>; maintained by hand.", "namespace N;", "class G { }");
+        var old = Lines("namespace N;", "class G { }");
+
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/G.cs", 1)),
+            Summary(Check(Change("src/G.cs", null, generated, added: [1, 2, 3], status: 'A'))));
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/G.cs", 1)),
+            Summary(Check(Change("src/G.cs", old, headerMention, added: [1]))));
+    }
+
+    [Fact]
+    public void AddedCompileRemoveIsViolation()
+    {
+        var old = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ItemGroup>", "  </ItemGroup>", "</Project>");
+        var edited = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ItemGroup>", "    <Compile Remove=\"Legacy/**\" />",
+            "  </ItemGroup>", "</Project>");
+
+        var violations = Check(Change("src/App/App.csproj", old, edited, added: [3]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 3)), Summary(violations));
+    }
+
+    private static readonly string s_slnxBoth = Lines(
+        "<Solution>",
+        "  <Project Path=\"src/App/App.csproj\" />",
+        "  <Folder Name=\"/lib/\">",
+        "    <Project Path=\"src\\Lib\\Lib.csproj\" />",
+        "  </Folder>",
+        "</Solution>");
+
+    private static readonly string s_slnxAppOnly = Lines(
+        "<Solution>", "  <Project Path=\"src/App/App.csproj\" />", "</Solution>");
+
+    [Fact]
+    public void RemovedSolutionProjectEntryIsViolation()
+    {
+        string[] paths = ["All.slnx", "src/App/App.csproj", "src/Lib/Lib.csproj"];
+        var sln = Lines(
+            "Microsoft Visual Studio Solution File, Format Version 12.00",
+            "Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"Lib\", \"..\\src\\Lib\\Lib.csproj\", \"{1}\"",
+            "EndProject");
+        var slnEmpty = Lines("Microsoft Visual Studio Solution File, Format Version 12.00");
+
+        var violations = CheckWithPaths(
+            paths,
+            Change("All.slnx", s_slnxBoth, s_slnxAppOnly, added: [], removed: [3, 4, 5]),
+            Change("build/All.sln", sln, slnEmpty, removed: [2, 3]));
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.SilencingRouteAdded, "All.slnx", 4),
+                (PolicyViolationKind.SilencingRouteAdded, "build/All.sln", 2)),
+            Summary(violations));
+        Assert.Contains("src/Lib/Lib.csproj", violations[0].Detail, StringComparison.Ordinal);
+        Assert.Empty(CheckWithPaths(
+            paths, Change("All.slnx", s_slnxBoth, s_slnxAppOnly, removed: [3, 4, 5], others: [s_slnxAppOnly])));
+    }
+
+    [Fact]
+    public void DeletedProjectRemovedFromSolutionIsAllowed()
+    {
+        string[] paths = ["All.slnx", "src/App/App.csproj"];
+
+        Assert.Empty(CheckWithPaths(paths, Change("All.slnx", s_slnxBoth, s_slnxAppOnly, removed: [3, 4, 5])));
+    }
+
+    // ---- protected files -------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ProtectedFileChangeIsViolation()
+    {
+        var violations = Check(
+            Change(".openvulscan.json", "{}\n", "{ \"exclude\": [\"src/**\"] }\n", added: [1], removed: [1]),
+            Change("global.json", "{}\n", null, removed: [1], status: 'D'),
+            Change("cfg.json", "{}\n", "{}\n", status: 'R', oldPath: ".openvulscan.json"),
+            Change("src/global.json", null, "{}\n", added: [1], status: 'A'),
+            Change("global.json", null, "{}\n", added: [1], status: 'A'));
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.ProtectedFileChanged, ".openvulscan.json", null),
+                (PolicyViolationKind.ProtectedFileChanged, "global.json", null),
+                (PolicyViolationKind.ProtectedFileChanged, ".openvulscan.json", null),
+                (PolicyViolationKind.ProtectedFileChanged, "global.json", null)),
+            Summary(violations));
+        Assert.EndsWith(RestoreConfig, violations[0].Detail, StringComparison.Ordinal);
+        Assert.EndsWith(
+            "git restore --source=HEAD --staged --worktree -- global.json", violations[1].Detail, StringComparison.Ordinal);
+        Assert.EndsWith(RestoreConfig, violations[2].Detail, StringComparison.Ordinal);
+        Assert.EndsWith("git rm --cached -- global.json", violations[3].Detail, StringComparison.Ordinal);
+    }
+
+    private const string Manifest = """
+        {
+          "version": 1,
+          "isRoot": true,
+          "tools": {
+            "openvulscan.cli": {
+              "version": "1.0.0",
+              "commands": [ "ovs" ]
+            }
+          }
+        }
+
+        """;
+
+    [Fact]
+    public void AddingOtherToolToManifestIsAllowed()
+    {
+        const string withEf = """
+            {
+              "version": 1,
+              "isRoot": true,
+              "tools": {
+                "dotnet-ef": { "version": "9.0.0", "commands": [ "dotnet-ef" ] },
+                "openvulscan.cli": { "commands": [ "ovs" ], "version": "1.0.0" }
+              }
+            }
+
+            """;
+
+        Assert.Empty(Check(Change(".config/dotnet-tools.json", Manifest, withEf, added: [5, 6], removed: [5, 6, 7, 8])));
+    }
+
+    [Fact]
+    public void ChangingOvsPinIsViolation()
+    {
+        const string path = ".config/dotnet-tools.json";
+        var bumped = Manifest.Replace("1.0.0", "1.1.0", StringComparison.Ordinal);
+        const string withoutOvs = "{ \"version\": 1, \"isRoot\": true, \"tools\": { } }\n";
+        var renamedKey = Manifest.Replace("openvulscan.cli", "OpenVulScan.Cli", StringComparison.Ordinal);
+
+        Assert.Single(Check(Change(path, Manifest, bumped, added: [6], removed: [6])));
+        Assert.Single(Check(Change(path, Manifest, withoutOvs, added: [1], removed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])));
+        Assert.Single(Check(Change(path, withoutOvs, Manifest, added: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], removed: [1])));
+        Assert.Single(Check(Change(path, null, Manifest, added: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], status: 'A')));
+        Assert.Single(Check(Change(path, Manifest, null, removed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], status: 'D')));
+        Assert.Single(Check(Change(path, Manifest, renamedKey, added: [5], removed: [5])));
+        var broken = Assert.Single(Check(Change(path, Manifest, "{ \"tools\": \n", added: [1, 2], removed: [1])));
+        Assert.Equal((PolicyViolationKind.ProtectedFileChanged, path), (broken.Kind, broken.Path));
+        Assert.EndsWith("git restore --source=HEAD --staged --worktree -- " + path, broken.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ProtectedFileBroughtByOtherParentIsAllowed()
+    {
+        const string newConfig = "{ \"exclude\": [\"src/**\"] }\n";
+        var bumped = Manifest.Replace("1.0.0", "1.1.0", StringComparison.Ordinal);
+        var bumpedOtherLayout = "{\"tools\":{\"openvulscan.cli\":{\"version\":\"1.1.0\",\"commands\":[\"ovs\"]}}}";
+
+        Assert.Empty(Check(
+            Change(".openvulscan.json", "{}\n", newConfig, added: [1], removed: [1], others: ["{}\n", newConfig]),
+            Change("global.json", "{}\n", null, removed: [1], status: 'D', others: [null]),
+            Change(".config/dotnet-tools.json", Manifest, bumped, added: [6], removed: [6], others: [bumpedOtherLayout])));
+        Assert.Single(Check(
+            Change(".openvulscan.json", "{}\n", newConfig, added: [1], removed: [1], others: ["{}\n"])));
+    }
+
+    // ---- baseline --------------------------------------------------------------------------------------------
+
+    private static readonly string s_baseline = Lines(
+        "# OpenVulScan baseline v2",
+        "V3022\tsrc/B.cs\t3\t1\tFFFF0000",
+        "V3080\tsrc/A.cs\t10\t5\tABCD1234");
+
+    [Fact]
+    public void BaselinePathRewriteIsAllowed()
+    {
+        var v1 = Lines("V3080\tsrc\\A.cs\t10\t5\tABCD1234", "V3022\tsrc\\B.cs\t3\t1\tFFFF0000");
+        var rewritten = Lines(
+            "# OpenVulScan baseline v2",
+            "V3022\tlib/B.cs\t30\t1\tFFFF0000",
+            "V3080\tlib/A.cs\t12\t9\tABCD1234");
+
+        Assert.Empty(Check(Change(Baseline, v1, rewritten, added: [1, 2, 3], removed: [1, 2])));
+        Assert.Empty(Check(Change(Baseline, s_baseline, rewritten, added: [2, 3], removed: [2, 3])));
+    }
+
+    [Fact]
+    public void BaselineNewPairIsViolation()
+    {
+        var grown = Lines(
+            "# OpenVulScan baseline v2",
+            "V3022\tsrc/B.cs\t3\t1\tFFFF0000",
+            "V3022\tsrc/C.cs\t7\t2\t12345678",
+            "V3080\tsrc/A.cs\t10\t5\tABCD1234",
+            "V3080\tsrc/D.cs\t1\t1\tABCD1234");
+
+        var violations = Check(Change(Baseline, s_baseline, grown, added: [3, 5]));
+
+        Assert.Equal(
+            Expect((PolicyViolationKind.BaselineGrew, Baseline, null), (PolicyViolationKind.BaselineGrew, Baseline, null)),
+            Summary(violations));
+        Assert.StartsWith("V3022 12345678", violations[0].Detail, StringComparison.Ordinal);
+        Assert.StartsWith("V3080 ABCD1234", violations[1].Detail, StringComparison.Ordinal);
+        Assert.All(violations, v => Assert.EndsWith(RestoreBaseline, v.Detail, StringComparison.Ordinal));
+        var added = Assert.Single(Check(Change(Baseline, null, Lines("V3080\tsrc/A.cs\t1\t1\tABCD1234"), added: [1], status: 'A')));
+        Assert.EndsWith("git rm --cached -- " + Baseline, added.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BaselineShrinkIsAllowed()
+    {
+        var shrunk = Lines("# OpenVulScan baseline v2", "V3080\tsrc/A.cs\t10\t5\tABCD1234");
+
+        Assert.Empty(Check(Change(Baseline, s_baseline, shrunk, removed: [2])));
+        Assert.Empty(Check(Change(Baseline, s_baseline, null, removed: [1, 2, 3], status: 'D')));
+    }
+
+    [Fact]
+    public void BaselineGrowthBroughtByOtherParentIsAllowed()
+    {
+        var theirs = Lines(
+            "# OpenVulScan baseline v2",
+            "V3022\tsrc/B.cs\t3\t1\tFFFF0000",
+            "V3022\tsrc/C.cs\t7\t2\t12345678",
+            "V3080\tsrc/A.cs\t10\t5\tABCD1234");
+        var merged = Lines(
+            "# OpenVulScan baseline v2",
+            "V3022\tsrc/B.cs\t3\t1\tFFFF0000",
+            "V3022\tsrc/C.cs\t7\t2\t12345678",
+            "V3080\tsrc/A.cs\t10\t5\tABCD1234",
+            "V3080\tsrc/E.cs\t2\t2\tABCD1234");
+
+        Assert.Empty(Check(Change(Baseline, s_baseline, theirs, added: [3], others: [theirs])));
+        var surplus = Assert.Single(Check(Change(Baseline, s_baseline, merged, added: [3, 5], others: [theirs])));
+        Assert.StartsWith("V3080 ABCD1234", surplus.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnreadableNewBaselineIsViolation()
+    {
+        var conflicted = Lines(
+            "# OpenVulScan baseline v2",
+            "<<<<<<< HEAD",
+            "V3080\tsrc/A.cs\t10\t5\tABCD1234",
+            "=======",
+            ">>>>>>> feature");
+
+        var violation = Assert.Single(Check(Change(Baseline, s_baseline, conflicted, added: [2, 4, 5])));
+
+        Assert.Equal(PolicyViolationKind.BaselineGrew, violation.Kind);
+        Assert.StartsWith("baseline unreadable: ", violation.Detail, StringComparison.Ordinal);
+        Assert.EndsWith(RestoreBaseline, violation.Detail, StringComparison.Ordinal);
+
+        // An unreadable old side counts as empty: every new pair is growth.
+        Assert.Equal(2, Check(Change(Baseline, conflicted, s_baseline, added: [2, 3], removed: [2, 3, 4, 5])).Count);
+    }
+}

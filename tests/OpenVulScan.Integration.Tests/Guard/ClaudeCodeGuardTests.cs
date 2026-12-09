@@ -120,4 +120,75 @@ public sealed class ClaudeCodeGuardTests
         Assert.Equal(0, exit);
         Assert.Empty(stdout.ToArray());
     }
+
+    [Fact]
+    public async Task EditInOtherAdoptedRepoIsCheckedAgainstThatRepo()
+    {
+        using var a = await AdoptedRepoAsync();
+        using var b = await AdoptedRepoAsync();
+        var json = Hook("Write", new { file_path = Path.Combine(b.Root, ".openvulscan.json"), content = "{}" }, a.Root);
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task EditWithCwdOutsideAnyRepoIsCheckedByFileRepo()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Write", new { file_path = Path.Combine(repo.Root, ".openvulscan.json"), content = "{}" }, Path.GetTempPath());
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task EditCreatingFileInNewDirectoryOfAdoptedRepoIsChecked()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook(
+            "Write", new { file_path = Path.Combine(repo.Root, "new", "dir", "A.cs"), content = "// ovs:disable V3080\nclass A { }\n" }, Path.GetTempPath());
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task MalformedEditInputIsDenied()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Edit", "text", repo.Root);
+
+        var decision = await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None);
+
+        Assert.NotNull(decision);
+        Assert.Contains("could not read", decision.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReadFileFailureIsDenied()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Bash", new { command = "git status" }, repo.Root);
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, _ => throw new IOException("locked"), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task StrayCancellationExceptionIsDenied()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Bash", new { command = "git status" }, repo.Root);
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, _ => throw new OperationCanceledException(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task OversizedStdinIsDeniedWithExitZero()
+    {
+        using var stdin = new MemoryStream(new byte[(8 * 1024 * 1024) + 1]);
+        using var stdout = new MemoryStream();
+
+        var exit = await GuardCommand.ExecuteAsync(stdin, stdout, CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        Assert.Contains("\"permissionDecision\":\"deny\"", Encoding.UTF8.GetString(stdout.ToArray()), StringComparison.Ordinal);
+    }
 }

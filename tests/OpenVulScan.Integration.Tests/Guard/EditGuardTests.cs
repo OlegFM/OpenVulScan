@@ -159,7 +159,10 @@ public sealed class EditGuardTests
     public void EditMovingCodeWithUnchangedStringLiteralIsAllowed()
     {
         const string source = "class A\n{\n    string s = \"// ovs:disable\";\n    int y;\n}\n";
-        Assert.Null(Run("Edit", EditInput("src/A.cs", "    int y;\n", "    int z;\n"), ("src/A.cs", source)));
+        Assert.Null(Run(
+            "Edit",
+            EditInput("src/A.cs", "    string s = \"// ovs:disable\";\n    int y;\n", "    int y;\n    string s = \"// ovs:disable\";\n"),
+            ("src/A.cs", source)));
     }
 
     [Fact]
@@ -168,7 +171,11 @@ public sealed class EditGuardTests
 
     [Fact]
     public void EditWithOldStringNotFoundIsAllowed() =>
-        Assert.Null(Run("Edit", EditInput("src/A.cs", "nope", "// ovs:disable V3080"), ("src/A.cs", Code)));
+        Assert.Null(Run("Edit", EditInput("src/A.cs", "nope", "// plain comment"), ("src/A.cs", Code)));
+
+    [Fact]
+    public void NoMatchEditAddingDirectiveIsDeniedAsFragment() =>
+        Assert.NotNull(Run("Edit", EditInput("src/A.cs", "nope", "// ovs:disable V3080"), ("src/A.cs", Code)));
 
     [Fact]
     public void NotebookEditIsAllowed() =>
@@ -176,4 +183,190 @@ public sealed class EditGuardTests
 
     [Fact]
     public void UnknownToolIsAllowed() => Assert.Null(Run("Read", new { file_path = ".openvulscan.json" }));
+
+    private static string Crlf(string text) => text.Replace("\n", "\r\n", StringComparison.Ordinal);
+
+    [Fact]
+    public void CrlfFileEditRemovingOnlyEnableBlockIsDenied() =>
+        Assert.NotNull(Run("Edit", EditInput("src/A.cs", "    // ovs:enable-block V3080\n", string.Empty), ("src/A.cs", Crlf(Block))));
+
+    [Fact]
+    public void CrlfFileEditRemovingWholePairIsAllowed() =>
+        Assert.Null(Run(
+            "Edit",
+            EditInput("src/A.cs", "    // ovs:disable-block V3080\n    void M() { }\n    // ovs:enable-block V3080\n", "    void M() { }\n"),
+            ("src/A.cs", Crlf(Block))));
+
+    [Fact]
+    public void CrlfSolutionEditRemovingExistingProjectIsDenied() =>
+        Assert.NotNull(Run(
+            "Edit",
+            EditInput("App.slnx", "  <Project Path=\"src/App/App.csproj\" />\n", string.Empty),
+            ("App.slnx", Crlf(Slnx)),
+            ("src/App/App.csproj", "<Project />")));
+
+    [Fact]
+    public void CrlfFileMultiLineEditAddingDirectiveIsDenied() =>
+        Assert.NotNull(Run(
+            "Edit",
+            EditInput("src/A.cs", "    void M()\n    {\n", "    void M()\n    {\n        // ovs:disable-next-line V3080\n"),
+            ("src/A.cs", Crlf(Code))));
+
+    [Fact]
+    public void EditCreatingFileWithSuppressMessageIsDenied() =>
+        Assert.NotNull(Run("Edit", EditInput("src/New.cs", string.Empty, "[SuppressMessage(\"OpenVulScan\", \"V3080\")]\nclass B { }\n")));
+
+    [Fact]
+    public void EditCreatingBuildPropsWithCompileExclusionIsDenied() =>
+        Assert.NotNull(Run(
+            "Edit",
+            EditInput(
+                "Directory.Build.props",
+                string.Empty,
+                "<Project><PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup></Project>")));
+
+    [Fact]
+    public void EditCreatingPlainFileIsAllowed() =>
+        Assert.Null(Run("Edit", EditInput("src/New.cs", string.Empty, "class B { }\n")));
+
+    [Fact]
+    public void MultiEditCreatingFileWithDirectiveIsDenied() =>
+        Assert.NotNull(Run(
+            "MultiEdit",
+            new { file_path = "src/New.cs", edits = new[] { new { old_string = string.Empty, new_string = "// ovs:disable V3080\nclass B { }\n" } } }));
+
+    [Fact]
+    public void EditWithEmptyOldStringOnExistingFileIsAllowed() =>
+        Assert.Null(Run("Edit", EditInput("src/A.cs", string.Empty, "// ovs:disable V3080"), ("src/A.cs", Code)));
+
+    [Fact]
+    public void ProjectGainingImportIsDenied() =>
+        Assert.NotNull(Run(
+            "Edit",
+            EditInput("src/App/App.csproj", "</Project>", "<Import Project=\"build.xml\" /></Project>"),
+            ("src/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n")));
+
+    [Fact]
+    public void ProjectGainingForeignCompileItemIsDenied() =>
+        Assert.NotNull(Run(
+            "Edit",
+            EditInput("src/App/App.csproj", "</Project>", "<ItemGroup><Compile Include=\"..\\..\\x.txt\" /></ItemGroup></Project>"),
+            ("src/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n")));
+
+    [Fact]
+    public void ProjectSwitchingToForeignSdkIsDenied() =>
+        Assert.NotNull(Run(
+            "Edit",
+            EditInput("src/App/App.csproj", "Microsoft.NET.Sdk", "My.Sdk"),
+            ("src/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n")));
+
+    [Theory]
+    [InlineData("global.json::$DATA")]
+    [InlineData("global.json.")]
+    [InlineData("global.json ")]
+    [InlineData("GLOBAL~1.JSO")]
+    public void WindowsAliasesOfGuardedFilesAreDenied(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        Assert.NotNull(Run("Write", new { file_path = path, content = "{}" }));
+    }
+
+    [Fact]
+    public void WriteToCustomHooksDirectoryIsDenied()
+    {
+        var context = new GuardContext(s_root, s_root, ".openvulscan/baseline.tsv", Path.Combine(s_root, "tools", "githooks"));
+        var input = Input(new { file_path = "tools/githooks/pre-push", content = "#!/bin/sh\n" });
+
+        Assert.NotNull(EditGuard.Evaluate("Write", input, context, _ => null));
+    }
+
+    [Fact]
+    public void MultiEditChainingThroughPlaceholderIsDenied() =>
+        Assert.NotNull(Run(
+            "MultiEdit",
+            new
+            {
+                file_path = "src/A.cs",
+                edits = new[]
+                {
+                    new { old_string = "var x = 1;", new_string = "MARK" },
+                    new { old_string = "MARK", new_string = "// ovs:disable-next-line V3080\n        var x = 1;" },
+                },
+            },
+            ("src/A.cs", Code)));
+
+    [Fact]
+    public void MalformedToolInputIsDenied()
+    {
+        foreach (var input in new object[]
+        {
+            "text",
+            new { file_path = 5, old_string = "a", new_string = "b" },
+            new { old_string = "a", new_string = "b" },
+        })
+        {
+            var decision = Run("Edit", input, ("src/A.cs", Code));
+            Assert.NotNull(decision);
+            Assert.Contains("could not read", decision.Reason, StringComparison.Ordinal);
+        }
+
+        var multi = Run("MultiEdit", new { file_path = "src/A.cs", edits = "x" }, ("src/A.cs", Code));
+        Assert.NotNull(multi);
+        Assert.Contains("could not read", multi.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DenyReasonNamesToolAndTellsToReportToHuman()
+    {
+        var decision = Run("Write", new { file_path = "src/New.cs", content = "// ovs:disable V3080\n" });
+
+        Assert.NotNull(decision);
+        Assert.StartsWith("Write of", decision.Reason, StringComparison.Ordinal);
+        Assert.Contains("false positive", decision.Reason, StringComparison.Ordinal);
+        Assert.Contains("human", decision.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReplaceAllBeyondSizeLimitIsDenied()
+    {
+        var big = new string('a', 1_000_000);
+
+        var decision = Run(
+            "Edit",
+            new { file_path = "src/A.cs", old_string = "a", new_string = new string('b', 40), replace_all = true },
+            ("src/A.cs", big));
+
+        Assert.NotNull(decision);
+    }
+
+    [Fact]
+    public void DirectorySymlinkIntoGuardedDirectoryIsDenied()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ovs-link-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, ".openvulscan"));
+        try
+        {
+            try
+            {
+                Directory.CreateSymbolicLink(Path.Combine(root, "link"), Path.Combine(root, ".openvulscan"));
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                return; // symlink creation not permitted here
+            }
+
+            var context = new GuardContext(root, root, ".openvulscan/baseline.tsv", Path.Combine(root, ".git", "hooks"));
+            var input = Input(new { file_path = "link/baseline.tsv", content = "x" });
+
+            Assert.NotNull(EditGuard.Evaluate("Write", input, context, _ => null));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

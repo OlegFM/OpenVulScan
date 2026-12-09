@@ -9,7 +9,7 @@ namespace OpenVulScan;
 /// </summary>
 internal static class ClaudeCodeGuard
 {
-    private const string Unreadable = "guard could not read the tool call";
+    private const string Unreadable = EditGuard.Unreadable;
 
     /// <summary>The deny decision for one hook input, or null to allow.</summary>
     public static async Task<GuardDecision?> EvaluateAsync(string hookInputJson, Func<string, string?> readFile, CancellationToken ct)
@@ -34,29 +34,36 @@ internal static class ClaudeCodeGuard
                 : null;
 
             var isShell = toolName is "Bash" or "PowerShell";
-            if (!isShell && toolName is not ("Edit" or "MultiEdit" or "Write"))
+            if (!isShell && !EditGuard.IsEditTool(toolName))
             {
                 return null;
             }
 
-            var context = await CreateContextAsync(string.IsNullOrEmpty(cwd) ? Directory.GetCurrentDirectory() : cwd, readFile, ct)
-                .ConfigureAwait(false);
-            if (context is null)
+            var workingDirectory = string.IsNullOrEmpty(cwd) ? Directory.GetCurrentDirectory() : cwd;
+            if (isShell)
             {
-                return null;
+                if (input.ValueKind != JsonValueKind.Object || !input.TryGetProperty("command", out var command)
+                    || command.ValueKind != JsonValueKind.String)
+                {
+                    return new GuardDecision(Unreadable);
+                }
+
+                var shellContext = await CreateContextAsync(workingDirectory, workingDirectory, readFile, ct).ConfigureAwait(false);
+                return shellContext is null ? null : ShellCommandGuard.Evaluate(command.GetString() ?? string.Empty, shellContext);
             }
 
-            if (!isShell)
+            if (!EditGuard.TryGetFilePath(input, out var filePath))
             {
-                return EditGuard.Evaluate(toolName, input, context, readFile);
+                return new GuardDecision(Unreadable);
             }
 
-            return input.ValueKind == JsonValueKind.Object && input.TryGetProperty("command", out var command)
-                && command.ValueKind == JsonValueKind.String
-                ? ShellCommandGuard.Evaluate(command.GetString() ?? string.Empty, context)
-                : new GuardDecision(Unreadable);
+            // The repository is the one of the edited file, not the one of the working directory.
+            var fullPath = GuardedPaths.Resolve(filePath, workingDirectory);
+            var start = fullPath is null ? null : NearestExistingDirectory(fullPath);
+            var editContext = start is null ? null : await CreateContextAsync(start, workingDirectory, readFile, ct).ConfigureAwait(false);
+            return editContext is null ? null : EditGuard.Evaluate(toolName, input, editContext, readFile);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
 #pragma warning disable CA1031 // The guard fails closed: whatever goes wrong, the tool call is denied.
             return new GuardDecision(ex is JsonException ? Unreadable : $"guard could not check the tool call ({ex.GetType().Name})");
@@ -79,9 +86,22 @@ internal static class ClaudeCodeGuard
         });
     }
 
-    private static async Task<GuardContext?> CreateContextAsync(string cwd, Func<string, string?> readFile, CancellationToken ct)
+    private static string? NearestExistingDirectory(string fullPath)
     {
-        var repo = await GitRepository.OpenAsync(cwd, null, ct).ConfigureAwait(false);
+        for (var directory = Path.GetDirectoryName(fullPath); directory is not null; directory = Path.GetDirectoryName(directory))
+        {
+            if (Directory.Exists(directory))
+            {
+                return directory;
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<GuardContext?> CreateContextAsync(string startDirectory, string cwd, Func<string, string?> readFile, CancellationToken ct)
+    {
+        var repo = await GitRepository.OpenAsync(startDirectory, null, ct).ConfigureAwait(false);
         if (repo is null)
         {
             return null;

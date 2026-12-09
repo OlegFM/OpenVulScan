@@ -24,7 +24,8 @@ All notable changes to this project are documented in this file. The format is b
   commands that bypass the gate (`Bash`, `PowerShell`) and for `Edit`/`MultiEdit`/`Write` that touch the
   config, tool pin, baseline, `.git`, hooks, or add silencing markers (`ovs:` directives,
   `[SuppressMessage]`, `auto-generated`, `Compile Remove`) or drop a project from a solution. Input
-  it cannot read is denied.
+  it cannot read is denied. Edits are checked against the repository of the edited file (CRLF files,
+  newly created files, imports, foreign SDKs and Windows stream or 8.3 names included).
 - **`ovs hook install` / `ovs hook uninstall`** — write or remove the git `pre-commit` hook that runs
   `dotnet ovs gate` (it honours `core.hooksPath` and linked worktrees). The hook skips repositories
   without `.openvulscan.json`, exits 2 with `dotnet tool restore` advice when the tool is not

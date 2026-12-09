@@ -31,15 +31,26 @@ internal sealed class GuardCommand : Command
         AddCommand(claudeCode);
     }
 
+    // Hook input larger than this is denied unread.
+    private const int MaxInputBytes = 8 * 1024 * 1024;
+
     internal static async Task<int> ExecuteAsync(Stream stdin, Stream stdout, CancellationToken ct)
     {
-        string input;
-        using (var reader = new StreamReader(stdin, s_utf8, detectEncodingFromByteOrderMarks: true, bufferSize: -1, leaveOpen: true))
+        GuardDecision? decision;
+        try
         {
-            input = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+            var input = await ReadInputAsync(stdin, ct).ConfigureAwait(false);
+            decision = input is null
+                ? new GuardDecision("the tool call is too large for the guard to read")
+                : await ClaudeCodeGuard.EvaluateAsync(input, ReadFile, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+#pragma warning disable CA1031 // A hook must never fail open: whatever goes wrong, the tool call is denied.
+            decision = new GuardDecision($"guard could not check the tool call ({ex.GetType().Name})");
+#pragma warning restore CA1031
         }
 
-        var decision = await ClaudeCodeGuard.EvaluateAsync(input, ReadFile, ct).ConfigureAwait(false);
         if (decision is not null)
         {
             var bytes = s_utf8.GetBytes(ClaudeCodeGuard.FormatDeny(decision));
@@ -50,15 +61,25 @@ internal sealed class GuardCommand : Command
         return 0;
     }
 
-    private static string? ReadFile(string path)
+    // Null when the input exceeds MaxInputBytes.
+    private static async Task<string?> ReadInputAsync(Stream stdin, CancellationToken ct)
     {
-        try
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        int read;
+        while ((read = await stdin.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
         {
-            return File.Exists(path) ? File.ReadAllText(path, s_utf8) : null;
+            if (buffer.Length + read > MaxInputBytes)
+            {
+                return null;
+            }
+
+            await buffer.WriteAsync(chunk.AsMemory(0, read), ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
+
+        return s_utf8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
+
+    // Null only when the file does not exist; any other failure propagates and the guard denies.
+    private static string? ReadFile(string path) => File.Exists(path) ? File.ReadAllText(path, s_utf8) : null;
 }

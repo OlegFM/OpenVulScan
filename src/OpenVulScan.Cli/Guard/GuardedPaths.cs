@@ -94,6 +94,7 @@ internal static class GuardedPaths
 
     private static bool IsExpandedGuarded(string path, GuardContext context)
     {
+        path = CanonicalizeWindows(path, context);
         if (path.AsSpan().IndexOfAny("*?[") >= 0)
         {
             return IsGlobGuarded(path, context);
@@ -104,8 +105,93 @@ internal static class GuardedPaths
             return true;
         }
 
-        var target = IsNetworkPath(path) ? null : LinkTarget(path);
-        return target is not null && IsLiteralGuarded(Normalize(target), context);
+        var real = IsNetworkPath(path) ? null : ResolveLinks(path);
+        return real is not null && !string.Equals(real, path, StringComparison.Ordinal) && IsLiteralGuarded(real, context);
+    }
+
+    // Windows names a file in more ways than its path says: "file::$DATA" (alternate data stream), "file." and "file "
+    // (trailing dots and spaces are dropped), "GLOBAL~1.JSO" (8.3 short name). Streams and short names cannot be told from
+    // the real name without the file system, so they are uncheckable (deny). Short names are only looked for below the
+    // repository root: CI temp directories often have one ("RUNNER~1").
+    private static string CanonicalizeWindows(string path, GuardContext context)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return path;
+        }
+
+        var rest = path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':' ? path[2..] : path;
+        if (rest.Contains(':', StringComparison.Ordinal))
+        {
+            throw new ShellUncheckableException("the guard cannot check a path with a stream or device name");
+        }
+
+        var root = Normalize(context.RepoRoot);
+        var checkedFrom = path.StartsWith(root + "/", Comparison) ? root.Length + 1 : 0;
+        var segments = path.Split('/');
+        var offset = 0;
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var segment = segments[i];
+            if (offset >= checkedFrom && HasShortNameMark(segment))
+            {
+                throw new ShellUncheckableException("the guard cannot check a path with an 8.3 short name");
+            }
+
+            offset += segment.Length + 1;
+            var trimmed = segment.TrimEnd('.', ' ');
+            if (trimmed.Length > 0)
+            {
+                segments[i] = trimmed;
+            }
+        }
+
+        return string.Join('/', segments);
+    }
+
+
+    private static bool HasShortNameMark(string segment)
+    {
+        var tilde = segment.IndexOf('~', StringComparison.Ordinal);
+        while (tilde >= 0 && tilde + 1 < segment.Length)
+        {
+            if (char.IsAsciiDigit(segment[tilde + 1]))
+            {
+                return true;
+            }
+
+            tilde = segment.IndexOf('~', tilde + 1);
+        }
+
+        return false;
+    }
+
+    // The path with every symlink or junction of it and of its existing ancestor directories followed (bounded).
+    private static string? ResolveLinks(string path)
+    {
+        var parts = path.Split('/');
+        if (parts.Length > 256)
+        {
+            return null;
+        }
+
+        var current = new StringBuilder(parts[0]);
+        for (var i = 1; i < parts.Length; i++)
+        {
+            if (parts[i].Length == 0)
+            {
+                continue;
+            }
+
+            current.Append('/').Append(parts[i]);
+            var target = LinkTarget(current.ToString());
+            if (target is not null)
+            {
+                current.Clear().Append(Normalize(target));
+            }
+        }
+
+        return current.ToString();
     }
 
     private static bool IsLiteralGuarded(string path, GuardContext context)

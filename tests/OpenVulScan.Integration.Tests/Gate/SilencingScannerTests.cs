@@ -559,6 +559,11 @@ public sealed class SilencingScannerTests
         Assert.Equal(expected, Spans(SilencingScanner.Scan("src/App/App.csproj", text)));
         var unparsable = text.Replace("</Project>", string.Empty, StringComparison.Ordinal);
         Assert.Equal(expected, Spans(SilencingScanner.Scan("src/App/App.csproj", unparsable)));
+
+        // One marker per untrusted SDK, holding its name without the version (ruling R44).
+        string[] names = ["MSBuild.Sdk.Extras", "Evil.Sdk", "Evil.Other", "Evil.Third"];
+        Assert.Equal(names, SilencingScanner.Scan("src/App/App.csproj", text).Select(m => m.Text));
+        Assert.Equal(names, SilencingScanner.Scan("src/App/App.csproj", unparsable).Select(m => m.Text));
     }
 
     [Fact]

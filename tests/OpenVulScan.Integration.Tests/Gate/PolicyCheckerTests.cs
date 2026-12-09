@@ -521,6 +521,56 @@ public sealed class PolicyCheckerTests
         Assert.Empty(Check(Change("src/App/App.csproj", extras, withNullable, added: [3])));
     }
 
+    // ---- MSBuild SDK names (R44) ----------------------------------------------------------------------------
+
+    [Fact]
+    public void SdkVersionBumpIsAllowed()
+    {
+        var old = Lines(
+            "<Project Sdk=\"MSTest.Sdk/3.6.0;MSBuild.Sdk.Extras/3.0.44\">",
+            "  <Sdk Name=\"Aspire.AppHost.Sdk\" Version=\"9.0.0\" />",
+            "  <Import Project=\"Sdk.targets\" Sdk=\"Custom.Build.Sdk/1.0.0\" />",
+            "</Project>");
+
+        // Versions bumped, the list reordered (and re-cased), one SDK moved to an Import, one removed.
+        var bumped = Lines(
+            "<Project Sdk=\"msbuild.sdk.extras/3.0.45; MSTest.Sdk/3.7.0\">",
+            "  <Sdk Name=\"Aspire.AppHost.Sdk\" Version=\"9.1.0\" />",
+            "  <Import Project=\"Sdk.props\" Sdk=\"Aspire.AppHost.Sdk/9.1.0\" />",
+            "</Project>");
+
+        Assert.Empty(Check(Change("src/App/App.csproj", old, bumped, added: [1, 2, 3], removed: [1, 2, 3])));
+    }
+
+    [Fact]
+    public void NewNonMicrosoftSdkNameIsViolation()
+    {
+        var old = Lines("<Project Sdk=\"MSTest.Sdk/3.6.0\">", "</Project>");
+        var edited = Lines(
+            "<Project Sdk=\"MSTest.Sdk/3.7.0;Evil.Sdk/1.0.0\">",
+            "  <Sdk Name=\"Other.Evil\" Version=\"1.0.0\" />",
+            "  <Import Project=\"Sdk.targets\" Sdk=\"Third.Evil;Fourth.Evil\" />",
+            "  <Sdk Name=\"Microsoft.NET.Sdk.Razor\" />",
+            "</Project>");
+
+        var violations = Check(Change("src/App/App.csproj", old, edited, added: [1, 2, 3, 4], removed: [1]));
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 1),
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2),
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 3),
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 3)),
+            Summary(violations));
+        Assert.Equal(
+            ["Evil.Sdk", "Other.Evil", "Third.Evil", "Fourth.Evil"],
+            violations.Select(v => v.Detail[(v.Detail.LastIndexOf(": ", StringComparison.Ordinal) + 2)..]));
+
+        // A new project file has no old side: every name in it is new.
+        var created = Check(Change("tests/T/T.csproj", null, old, added: [1, 2], status: 'A'));
+        Assert.Equal(Expect((PolicyViolationKind.SilencingRouteAdded, "tests/T/T.csproj", 1)), Summary(created));
+    }
+
     private static readonly string s_slnxBoth = Lines(
         "<Solution>",
         "  <Project Path=\"src/App/App.csproj\" />",

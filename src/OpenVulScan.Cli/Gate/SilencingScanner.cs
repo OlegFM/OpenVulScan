@@ -31,14 +31,18 @@ internal enum SilencingKind
     /// </summary>
     ProjectImport,
 
-    /// <summary>An MSBuild SDK other than <c>Microsoft.NET.Sdk*</c>: a <c>Sdk</c> attribute or <c>&lt;Sdk Name&gt;</c> (ruling R39).</summary>
+    /// <summary>
+    /// An MSBuild SDK other than <c>Microsoft.NET.Sdk*</c> in a <c>Sdk</c> attribute or <c>&lt;Sdk Name&gt;</c> (ruling R39):
+    /// one marker per SDK, whose <see cref="SilencingMarker.Text"/> is the name without its version (ruling R44).
+    /// </summary>
     SdkReference,
 }
 
 /// <summary>
 /// One place where a file silences analysis. <see cref="Line"/>..<see cref="EndLine"/> is the 1-based span in git's
 /// line numbering. <see cref="Text"/> is the whitespace-collapsed source line(s) of the span, or the project path
-/// (<c>/</c>-separated) for <see cref="SilencingKind.SolutionProjectEntry"/>. <see cref="BlockKey"/> is the sorted,
+/// (<c>/</c>-separated) for <see cref="SilencingKind.SolutionProjectEntry"/>, or the SDK name for
+/// <see cref="SilencingKind.SdkReference"/>. <see cref="BlockKey"/> is the sorted,
 /// comma-joined rule list of a block directive (empty otherwise), as <c>InlineSuppressionParser</c> keys blocks.
 /// </summary>
 internal sealed record SilencingMarker(SilencingKind Kind, int Line, int EndLine, string Text, string BlockKey)
@@ -369,9 +373,12 @@ internal static partial class SilencingScanner
             var sdkAttribute = isImport || name.Equals("Project", StringComparison.OrdinalIgnoreCase) ? "Sdk"
                 : name.Equals("Sdk", StringComparison.OrdinalIgnoreCase) ? "Name"
                 : null;
-            if (sdkAttribute is not null && element.Attributes().Any(a => IsAttribute(a, sdkAttribute) && !IsTrustedSdk(a.Value)))
+            foreach (var attribute in element.Attributes().Where(a => sdkAttribute is not null && IsAttribute(a, sdkAttribute)))
             {
-                markers.Add(StartTagMarker(SilencingKind.SdkReference, element, lines));
+                foreach (var sdk in UntrustedSdkNames(attribute.Value))
+                {
+                    markers.Add(StartTagMarker(SilencingKind.SdkReference, element, lines) with { Text = sdk });
+                }
             }
         }
 
@@ -410,9 +417,9 @@ internal static partial class SilencingScanner
 
         foreach (Match match in SdkAttributeTag().Matches(text).Concat(SdkElementTag().Matches(text)))
         {
-            if (!IsTrustedSdk(match.Groups["value"].Value))
+            foreach (var sdk in UntrustedSdkNames(match.Groups["value"].Value))
             {
-                markers.Add(MatchMarker(SilencingKind.SdkReference, match, lines));
+                markers.Add(MatchMarker(SilencingKind.SdkReference, match, lines) with { Text = sdk });
             }
         }
 
@@ -479,10 +486,14 @@ internal static partial class SilencingScanner
         return false;
     }
 
-    /// <summary>Every <c>;</c>-separated SDK name starts with <c>Microsoft.NET.Sdk</c> (any case; ruling R39).</summary>
-    private static bool IsTrustedSdk(string value) =>
+    /// <summary>
+    /// Names (the text before <c>/</c>, trimmed) of the <c>;</c>-separated SDKs that do not start with
+    /// <c>Microsoft.NET.Sdk</c> (any case; rulings R39, R44).
+    /// </summary>
+    private static IEnumerable<string> UntrustedSdkNames(string value) =>
         value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .All(sdk => sdk.StartsWith(TrustedSdkPrefix, StringComparison.OrdinalIgnoreCase));
+            .Select(sdk => sdk.Split('/')[0].Trim())
+            .Where(name => name.Length > 0 && !name.StartsWith(TrustedSdkPrefix, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsAttribute(XAttribute attribute, string name) =>
         attribute.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase);

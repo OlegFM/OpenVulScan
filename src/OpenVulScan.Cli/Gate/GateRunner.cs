@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
@@ -58,9 +59,12 @@ internal static class GateRunner
         var deadline = options.Deadline ?? s_defaultDeadline;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(deadline);
+
+        // Ruling R63: what the steps found so far (policy violations above all) survives a later failure.
+        var partial = new StrongBox<GateReport>(new GateReport());
         try
         {
-            return await RunStepsAsync(options, analyze, limit.Token).ConfigureAwait(false);
+            return await RunStepsAsync(options, analyze, partial, limit.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -70,12 +74,12 @@ internal static class GateRunner
         catch (Exception) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
         {
             return DidNotRun(
-                new GateReport(),
+                partial.Value!,
                 string.Create(CultureInfo.InvariantCulture, $"the gate exceeded its {deadline.TotalMinutes:0.##}-minute limit"));
         }
         catch (Exception ex)
         {
-            return DidNotRun(new GateReport(), ex is GitException ? ex.Message : InternalError(ex));
+            return DidNotRun(partial.Value!, ex is GitException ? ex.Message : InternalError(ex));
         }
 #pragma warning restore CA1031
     }
@@ -87,9 +91,11 @@ internal static class GateRunner
         return $"internal error: {ex.GetType().Name}: {ex.Message}";
     }
 
+    /// <param name="partial">Receives the report after every step that fills it.</param>
     private static async Task<GateReport> RunStepsAsync(
         GateOptions options,
         Func<AnalysisRequest, CancellationToken, Task<AnalysisResult>> analyze,
+        StrongBox<GateReport> partial,
         CancellationToken ct)
     {
         // Step 1: the repository; its top level is the only root.
@@ -126,24 +132,25 @@ internal static class GateRunner
             return await InvalidConfigAsync(repo, staged, ex.Message, ct).ConfigureAwait(false);
         }
 
-        var report = new GateReport { Solution = config.Solution, GateRules = config.GateRules };
+        var report = partial.Value = new GateReport { Solution = config.Solution, GateRules = config.GateRules };
         PolicyInput? policy = null;
         if (worktree)
         {
-            report = await ReviewPolicyRangeAsync(report, repo, config, options.PolicyRange, ct).ConfigureAwait(false);
+            report = partial.Value = await ReviewPolicyRangeAsync(report, repo, config, options.PolicyRange, ct).ConfigureAwait(false);
         }
         else
         {
-            // Step 3: nothing staged can change the result.
+            // Step 4 before step 3 (ruling R62): a staged symbolic link or gitlink is a violation without being
+            // gate-relevant. Violations are kept; the analysis still runs so that findings are reported with them.
+            policy = await PolicyInputBuilder.BuildStagedAsync(repo, config.Baseline, config.Exclude, ct).ConfigureAwait(false);
+            report = partial.Value = report with { PolicyViolations = PolicyChecker.Check(policy) };
+
+            // Step 3: nothing staged can change the findings.
             if (!staged.Any(c => GateFileKinds.IsGateRelevant(c.Path, config.Baseline)
                     || (c.OldPath is not null && GateFileKinds.IsGateRelevant(c.OldPath, config.Baseline))))
             {
-                return report with { Status = "fast-path" };
+                return report.PolicyViolations.Count == 0 ? report with { Status = "fast-path" } : Decide(report, didNotRun: false);
             }
-
-            // Step 4: violations are kept; the analysis still runs so that findings are reported with them.
-            policy = await PolicyInputBuilder.BuildStagedAsync(repo, config.Baseline, config.Exclude, ct).ConfigureAwait(false);
-            report = report with { PolicyViolations = PolicyChecker.Check(policy) };
         }
 
         // Steps 5 and 6: the vetted rules and the tool pin.
@@ -183,7 +190,7 @@ internal static class GateRunner
         {
             RuleCodes = config.GateRules.ToHashSet(StringComparer.Ordinal),
             Overlay = snapshot is null || snapshot.Overlay.Count == 0 ? null : snapshot.Overlay,
-            UnsuppressibleLines = policy is null ? null : UnsuppressibleLines(repo, policy),
+            UnsuppressibleLines = policy is null ? null : await UnsuppressibleLinesAsync(repo, policy, ct).ConfigureAwait(false),
         };
         if (options.ChangeCurrentDirectory)
         {
@@ -210,11 +217,17 @@ internal static class GateRunner
         }
 
         // Step 9: compile errors.
-        report = report with
+        var (compileErrors, headFailures) = await ClassifyCompileErrorsAsync(
+            repo, result.CompilerErrors, staged, snapshot, request, analyze, ct).ConfigureAwait(false);
+        report = partial.Value = report with { CompileErrors = compileErrors };
+        if (headFailures is not null)
         {
-            CompileErrors = await ClassifyCompileErrorsAsync(repo, result.CompilerErrors, staged, snapshot, request, analyze, ct)
-                .ConfigureAwait(false),
-        };
+            // Ruling R65: a HEAD compile that did not load cannot tell pre-existing errors from new ones.
+            return DidNotRun(
+                report,
+                $"cannot compare compile errors with HEAD: {(headFailures.Count > 0 ? headFailures[0] : "no C# documents were loaded")}",
+                fails: headFailures);
+        }
 
         // Step 10: findings against the baseline as it will be committed.
         IReadOnlyList<BaselineEntry> baseline;
@@ -372,8 +385,16 @@ internal static class GateRunner
     /// Amendment A3, ruling R57: the lines the commit adds are never suppressed — every line of a C# file treated
     /// as added (Roslyn's line count), otherwise its (refined) added lines.
     /// </summary>
-    private static Dictionary<string, IReadOnlySet<int>> UnsuppressibleLines(GitRepository repo, PolicyInput policy)
+    private static async Task<Dictionary<string, IReadOnlySet<int>>> UnsuppressibleLinesAsync(
+        GitRepository repo, PolicyInput policy, CancellationToken ct)
     {
+        var otherParents = new List<(string Rev, Dictionary<string, GitFileLineChanges> Changes)>();
+        foreach (var rev in await repo.GetOtherParentRevsAsync(ct).ConfigureAwait(false))
+        {
+            var changes = await repo.GetStagedLineChangesAsync(rev, ct).ConfigureAwait(false);
+            otherParents.Add((rev, changes.ToDictionary(c => c.Path, StringComparer.Ordinal)));
+        }
+
         var lines = new Dictionary<string, IReadOnlySet<int>>(RepoPaths.PathComparer);
         foreach (var file in policy.Files)
         {
@@ -382,12 +403,57 @@ internal static class GateRunner
                 continue;
             }
 
-            lines[FullPath(repo, file.Change.Path)] = file.OldText is null
+            IReadOnlySet<int> added = file.OldText is null
                 ? Enumerable.Range(1, SourceText.From(file.NewText).Lines.Count).ToHashSet()
                 : file.AddedLines;
+            lines[FullPath(repo, file.Change.Path)] = otherParents.Count == 0
+                ? added
+                : await AddedAgainstOtherParentsAsync(repo, file.Change.Path, added, otherParents, ct).ConfigureAwait(false);
         }
 
         return lines;
+    }
+
+    /// <summary>
+    /// Ruling R67 (merges, cherry-picks, reverts): of <paramref name="added"/>, only the lines that are also added
+    /// against every other parent — a line that comes from the merged branch keeps its human suppression. A parent
+    /// whose lines cannot be trusted (no file there, UTF-16/32, a lone CR or a Unicode line break) removes nothing.
+    /// </summary>
+    private static async Task<IReadOnlySet<int>> AddedAgainstOtherParentsAsync(
+        GitRepository repo,
+        string path,
+        IReadOnlySet<int> added,
+        IReadOnlyList<(string Rev, Dictionary<string, GitFileLineChanges> Changes)> otherParents,
+        CancellationToken ct)
+    {
+        var newBlob = await repo.ReadIndexBlobAsync(path, ct).ConfigureAwait(false);
+        if (newBlob is null || newBlob.WideEncoding)
+        {
+            return added;
+        }
+
+        var result = new HashSet<int>(added);
+        foreach (var (rev, changes) in otherParents)
+        {
+            var lineChanges = changes.GetValueOrDefault(path);
+            var parentBlob = await repo.ReadCommitBlobAsync(rev, lineChanges?.OldPath ?? path, ct).ConfigureAwait(false);
+            if (parentBlob is null || parentBlob.WideEncoding)
+            {
+                continue;
+            }
+
+            var refined = LineChangeRefiner.Refine(
+                parentBlob.Text,
+                newBlob.Text,
+                lineChanges?.AddedLines ?? new HashSet<int>(),
+                lineChanges?.RemovedLines ?? new HashSet<int>());
+            if (refined is { } sets)
+            {
+                result.IntersectWith(sets.Added);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -428,7 +494,8 @@ internal static class GateRunner
 
             if (failures.Any(IsNotRestored))
             {
-                return (null, DidNotRun(report, "project(s) are not restored", "run 'dotnet restore'", failures));
+                // Ruling R64: a plain restore is a no-op when the assets file exists but is corrupt.
+                return (null, DidNotRun(report, "project(s) are not restored", "run 'dotnet restore --force'", failures));
             }
 
             messages.AddRange(failures);
@@ -456,10 +523,12 @@ internal static class GateRunner
     /// <summary>
     /// Step 9 (amendment A5). Worktree mode: every error blocks. Index mode: an error in a file the commit adds or
     /// changes blocks, and so does every error when the commit stages a project or build file; otherwise the other
-    /// errors are compared with a compile of HEAD's text of the staged files: one that also occurs there (same path,
-    /// id and message) is pre-existing, any other blocks.
+    /// errors are compared with a compile of HEAD's text of the staged files: as many errors with the same path, id and
+    /// message as occur there are pre-existing, any other blocks (ruling R65: counted, not merely present).
+    /// <c>HeadFailures</c> is non-null when that compile did not load (its non-V053 fails; empty when it loaded no
+    /// documents): the errors then keep their first classification.
     /// </summary>
-    private static async Task<IReadOnlyList<GateCompileError>> ClassifyCompileErrorsAsync(
+    private static async Task<(IReadOnlyList<GateCompileError> Errors, IReadOnlyList<string>? HeadFailures)> ClassifyCompileErrorsAsync(
         GitRepository repo,
         IReadOnlyList<Diagnostic> errors,
         IReadOnlyList<GitChange> staged,
@@ -471,7 +540,7 @@ internal static class GateRunner
         var all = errors.Select(d => ToCompileError(repo, d, snapshot)).ToList();
         if (snapshot is null)
         {
-            return all.Select(e => e with { Blocking = true }).ToList();
+            return (all.Select(e => e with { Blocking = true }).ToList(), null);
         }
 
         var changed = ChangedPaths(staged);
@@ -482,7 +551,7 @@ internal static class GateRunner
             .ToList();
         if (classified.All(e => e.Blocking))
         {
-            return classified;
+            return (classified, null);
         }
 
         var head = await analyze(
@@ -493,8 +562,32 @@ internal static class GateRunner
                 UnsuppressibleLines = null,
             },
             ct).ConfigureAwait(false);
-        var atHead = head.CompilerErrors.Select(d => ToCompileError(repo, d, null)).Select(e => (e.Path, e.Id, e.Message)).ToHashSet();
-        return classified.Select(e => e.Blocking || atHead.Contains((e.Path, e.Id, e.Message)) ? e : e with { Blocking = true }).ToList();
+        var headFailures = head.Fails.Where(f => f.Code != "V053").Select(f => $"{f.Code}: {f.Message}").ToList();
+        if (headFailures.Count > 0 || head.AnalyzedFilePaths.Count == 0)
+        {
+            return (classified, headFailures);
+        }
+
+        var atHead = head.CompilerErrors
+            .Select(d => ToCompileError(repo, d, null))
+            .CountBy(e => (e.Path, e.Id, e.Message))
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        var result = new List<GateCompileError>(classified.Count);
+        foreach (var error in classified)
+        {
+            var key = (error.Path, error.Id, error.Message);
+            if (!error.Blocking && atHead.TryGetValue(key, out var left) && left > 0)
+            {
+                atHead[key] = left - 1;
+                result.Add(error);
+            }
+            else
+            {
+                result.Add(error with { Blocking = true });
+            }
+        }
+
+        return (result, null);
     }
 
     /// <summary>

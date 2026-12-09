@@ -33,62 +33,87 @@ internal sealed class GateCommand : Command
         this.SetHandler(async (InvocationContext context) =>
         {
             var parse = context.ParseResult;
-            context.ExitCode = await ExecuteAsync(
-                parse.GetValueForOption(formatOption) ?? "text",
-                parse.GetValueForOption(outputOption),
-                parse.GetValueForOption(worktreeOption),
-                parse.GetValueForOption(policyRangeOption),
-                context.GetCancellationToken()).ConfigureAwait(false);
+            var stderr = Console.OpenStandardError();
+            await using (stderr.ConfigureAwait(false))
+            {
+                var error = new StreamWriter(stderr, s_utf8, bufferSize: -1, leaveOpen: true) { AutoFlush = true };
+                await using (error.ConfigureAwait(false))
+                {
+                    var options = new GateOptions(
+                        Directory.GetCurrentDirectory(),
+                        parse.GetValueForOption(worktreeOption),
+                        parse.GetValueForOption(policyRangeOption),
+                        ChangeCurrentDirectory: true,
+                        Progress: error);
+                    context.ExitCode = await ExecuteAsync(
+                        options,
+                        parse.GetValueForOption(formatOption) ?? "text",
+                        parse.GetValueForOption(outputOption),
+                        error,
+                        context.GetCancellationToken()).ConfigureAwait(false);
+                }
+            }
         });
     }
 
-    private static async Task<int> ExecuteAsync(
-        string format, string? output, bool worktree, string? policyRange, CancellationToken ct)
+    /// <summary>
+    /// The command without the console: the text report and errors go to <paramref name="error"/>. Ruling R68: any
+    /// failure outside the runner (output path, formatting, writing) is exit 2, or 3 when the report says 3.
+    /// </summary>
+    internal static async Task<int> ExecuteAsync(
+        GateOptions options, string format, string? output, TextWriter error, CancellationToken ct)
     {
-        var stderr = Console.OpenStandardError();
-        await using (stderr.ConfigureAwait(false))
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(format);
+        ArgumentNullException.ThrowIfNull(error);
+
+        GateReport? report = null;
+        try
         {
-            var error = new StreamWriter(stderr, s_utf8, bufferSize: -1, leaveOpen: true) { AutoFlush = true };
-            await using (error.ConfigureAwait(false))
+            var json = string.Equals(format, "json", StringComparison.OrdinalIgnoreCase);
+            var usage = !json && !string.Equals(format, "text", StringComparison.OrdinalIgnoreCase)
+                ? $"invalid format '{format}'. Valid values: text, json."
+                : output is not null && !json ? "--output requires --format json."
+                : options.PolicyRange is not null && !options.Worktree ? "--policy-range requires --worktree."
+                : null;
+            if (usage is not null)
             {
-                var json = string.Equals(format, "json", StringComparison.OrdinalIgnoreCase);
-                var usage = !json && !string.Equals(format, "text", StringComparison.OrdinalIgnoreCase)
-                    ? $"invalid format '{format}'. Valid values: text, json."
-                    : output is not null && !json ? "--output requires --format json."
-                    : policyRange is not null && !worktree ? "--policy-range requires --worktree."
-                    : null;
-                if (usage is not null)
-                {
-                    await error.WriteLineAsync("Error: " + usage).ConfigureAwait(false);
-                    return (int)GateExitCode.DidNotRun;
-                }
-
-                // Resolved before the runner moves the current directory to the git top level.
-                var outputPath = output is null ? null : Path.GetFullPath(output);
-                var report = await RunAsync(worktree, policyRange, error, ct).ConfigureAwait(false);
-                await error.WriteAsync(GateTextFormatter.Format(report)).ConfigureAwait(false);
-                if (json && !await TryWriteJsonAsync(report, outputPath, error, ct).ConfigureAwait(false))
-                {
-                    return (int)GateExitCode.DidNotRun;
-                }
-
-                return (int)report.ExitCode;
+                await error.WriteLineAsync("Error: " + usage).ConfigureAwait(false);
+                return (int)GateExitCode.DidNotRun;
             }
+
+            // Resolved before the runner moves the current directory to the git top level.
+            var outputPath = output is null ? null : Path.GetFullPath(output);
+            report = await RunAsync(options, ct).ConfigureAwait(false);
+            await error.WriteAsync(GateTextFormatter.Format(report)).ConfigureAwait(false);
+            if (json && !await TryWriteJsonAsync(report, outputPath, error, ct).ConfigureAwait(false))
+            {
+                return OutputFailureExitCode(report);
+            }
+
+            return (int)report.ExitCode;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+#pragma warning disable CA1031 // The gate fails closed: a failure outside the runner is never a pass (exit 2, or the report's 3).
+        catch (Exception ex)
+        {
+            await error.WriteLineAsync("Error: " + GateRunner.InternalError(ex)).ConfigureAwait(false);
+            return OutputFailureExitCode(report);
+        }
+#pragma warning restore CA1031
     }
 
-    private static async Task<GateReport> RunAsync(bool worktree, string? policyRange, TextWriter progress, CancellationToken ct)
+    private static int OutputFailureExitCode(GateReport? report) =>
+        (int)(report?.ExitCode == GateExitCode.PolicyViolation ? GateExitCode.PolicyViolation : GateExitCode.DidNotRun);
+
+    private static async Task<GateReport> RunAsync(GateOptions options, CancellationToken ct)
     {
         try
         {
-            return await GateRunner.RunAsync(
-                new GateOptions(
-                    Directory.GetCurrentDirectory(),
-                    worktree,
-                    policyRange,
-                    ChangeCurrentDirectory: true,
-                    Progress: progress),
-                ct).ConfigureAwait(false);
+            return await GateRunner.RunAsync(options, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

@@ -7,7 +7,26 @@ namespace OpenVulScan.Tests;
 /// </summary>
 internal static class LightGateRepo
 {
+    public const string ASource = "class A\n{\n}\n";
+
     public static async Task<TempGitRepo> CreateAsync()
+    {
+        var temp = await CreateCommittedAsync().ConfigureAwait(false);
+        try
+        {
+            temp.WriteFile("App/A.cs", "class A\n{\n    int x;\n}\n");
+            await temp.GitAsync("add", "App/A.cs").ConfigureAwait(false);
+            return temp;
+        }
+        catch
+        {
+            temp.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The committed files with nothing staged.</summary>
+    public static async Task<TempGitRepo> CreateCommittedAsync()
     {
         var temp = await TempGitRepo.CreateAsync().ConfigureAwait(false);
         try
@@ -18,11 +37,8 @@ internal static class LightGateRepo
                 "App/App.csproj",
                 "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n"
                 + "  </PropertyGroup>\n</Project>\n");
-            temp.WriteFile("App/A.cs", "class A\n{\n}\n");
+            temp.WriteFile("App/A.cs", ASource);
             await temp.CommitAllAsync("init").ConfigureAwait(false);
-
-            temp.WriteFile("App/A.cs", "class A\n{\n    int x;\n}\n");
-            await temp.GitAsync("add", "App/A.cs").ConfigureAwait(false);
             return temp;
         }
         catch

@@ -136,6 +136,14 @@ internal sealed class GitRepository
         UnifiedDiffParser.Parse(s_utf8.GetString(
             await RunCheckedAsync(["diff", "--cached", .. s_unifiedDiffFlags], ct).ConfigureAwait(false)));
 
+    /// <summary>Line changes of the index vs <paramref name="rev"/> (ruling R67: another parent of a merge).</summary>
+    public async Task<IReadOnlyList<GitFileLineChanges>> GetStagedLineChangesAsync(string rev, CancellationToken ct)
+    {
+        RequireRev(rev);
+        return UnifiedDiffParser.Parse(s_utf8.GetString(
+            await RunCheckedAsync(["diff", "--cached", .. s_unifiedDiffFlags, rev, "--"], ct).ConfigureAwait(false)));
+    }
+
     /// <summary>Line changes between two revisions.</summary>
     public async Task<IReadOnlyList<GitFileLineChanges>> GetRangeLineChangesAsync(
         string from, string to, CancellationToken ct)

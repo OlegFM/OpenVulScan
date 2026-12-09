@@ -51,10 +51,9 @@ public sealed class GateEnvironmentTests
     public async Task UnrestoredProjectReturns2WithRestoreRemedy()
     {
         // A design-time build skips package resolution when project.assets.json is missing (the SDK's
-        // ResolvePackageAssets condition), so a deleted assets file loads cleanly; a truncated one (an interrupted
-        // restore) fails the load with a message naming project.assets.json.
+        // ResolvePackageAssets condition); the loader reports it (ruling R64).
         using var temp = await CreateAsync();
-        temp.WriteFile("Lib/obj/project.assets.json", "{");
+        temp.DeleteFile("Lib/obj/project.assets.json");
         await StageCleanChangeAsync(temp);
         var analysis = new CountingAnalysis();
 
@@ -63,7 +62,28 @@ public sealed class GateEnvironmentTests
         Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
         Assert.Equal("did-not-run", report.Status);
         Assert.Equal("project(s) are not restored", report.Notice);
-        Assert.Equal("run 'dotnet restore'", report.Remedy);
+        Assert.Equal("run 'dotnet restore --force'", report.Remedy);
+        var fail = Assert.Single(report.Fails);
+        Assert.StartsWith("V051: NETSDK1004: project.assets.json not found for ", fail, StringComparison.Ordinal);
+        Assert.Contains("Lib.csproj", fail, StringComparison.Ordinal);
+        Assert.Equal(1, analysis.Calls);
+    }
+
+    [Fact]
+    public async Task CorruptAssetsFileReturns2()
+    {
+        // A truncated assets file (an interrupted restore) fails the load with a message naming project.assets.json;
+        // a plain 'dotnet restore' would be a no-op, hence the --force remedy.
+        using var temp = await CreateAsync();
+        temp.WriteFile("Lib/obj/project.assets.json", "{");
+        await StageCleanChangeAsync(temp);
+        var analysis = new CountingAnalysis();
+
+        var report = await RunGateAsync(temp, Options(temp), analysis.RunAsync);
+
+        Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
+        Assert.Equal("project(s) are not restored", report.Notice);
+        Assert.Equal("run 'dotnet restore --force'", report.Remedy);
         Assert.Contains(report.Fails, f => f.Contains("project.assets.json", StringComparison.Ordinal));
         Assert.Equal(1, analysis.Calls);
     }

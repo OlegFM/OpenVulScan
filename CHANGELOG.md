@@ -15,8 +15,9 @@ All notable changes to this project are documented in this file. The format is b
   trusted (load failure after one retry, unrestored projects, unstaged project files, unknown or
   empty gate rules, an `ovs` version other than the pinned one, compile errors that also exist at
   HEAD, the 9-minute limit) and 0 otherwise, also when nothing gate-relevant is staged or the
-  branch has no config. Lines the commit adds are never suppressed. The text report goes to
-  stderr; `--format json` writes JSON to stdout or `--output`. `--worktree` analyses the
+  branch has no config; a policy violation stays exit 3 whatever fails after it. Lines the commit
+  adds are never suppressed, except lines a merge brings from the other parent. The text report
+  goes to stderr; `--format json` writes JSON to stdout or `--output`. `--worktree` analyses the
   checked-out files (CI); `--policy-range <from>..<to>` adds the range's policy changes for review.
 - **`.openvulscan.json` loader** — `OpenVulScanConfigLoader.Parse` reads the commit-gate config
   (`solution`, `baseline`, `gate.rules`, `exclude`). Comments and trailing commas are allowed;

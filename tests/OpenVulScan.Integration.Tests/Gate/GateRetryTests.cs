@@ -80,7 +80,7 @@ public sealed class GateRetryTests
 
         Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
         Assert.Equal("project(s) are not restored", report.Notice);
-        Assert.Equal("run 'dotnet restore'", report.Remedy);
+        Assert.Equal("run 'dotnet restore --force'", report.Remedy);
         Assert.Equal(1, analysis.Calls);
     }
 
@@ -134,14 +134,5 @@ public sealed class GateRetryTests
         Assert.StartsWith("policy range unavailable: ", report.Notice, StringComparison.Ordinal);
         Assert.Empty(report.PolicyChangesForReview);
         Assert.Equal(1, analysis.Calls);
-    }
-
-    /// <summary>Plays the attempts in order (the last one repeats) and counts the calls.</summary>
-    private sealed class FakeAnalysis(params Func<AnalysisResult>[] attempts)
-    {
-        public int Calls { get; private set; }
-
-        public Task<AnalysisResult> RunAsync(AnalysisRequest request, CancellationToken ct) =>
-            Task.FromResult(attempts[Math.Min(Calls++, attempts.Length - 1)]());
     }
 }

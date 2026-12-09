@@ -7,6 +7,17 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **`ovs gate`** — the commit gate for AI coding agents. It analyses exactly what is staged (an
+  in-memory overlay makes changed files read as the index; the working tree and the index are never
+  modified) with the `gate.rules` of `.openvulscan.json`, and exits 1 when the commit adds findings
+  beyond the baseline or compile errors it causes, 3 on a policy violation (added suppressions,
+  other silencing routes, protected-file changes, baseline growth), 2 when the analysis cannot be
+  trusted (load failure after one retry, unrestored projects, unstaged project files, unknown or
+  empty gate rules, an `ovs` version other than the pinned one, compile errors that also exist at
+  HEAD, the 9-minute limit) and 0 otherwise, also when nothing gate-relevant is staged or the
+  branch has no config. Lines the commit adds are never suppressed. The text report goes to
+  stderr; `--format json` writes JSON to stdout or `--output`. `--worktree` analyses the
+  checked-out files (CI); `--policy-range <from>..<to>` adds the range's policy changes for review.
 - **`.openvulscan.json` loader** — `OpenVulScanConfigLoader.Parse` reads the commit-gate config
   (`solution`, `baseline`, `gate.rules`, `exclude`). Comments and trailing commas are allowed;
   unknown properties, wrong types and rooted or `..` paths are rejected with a `ConfigException`

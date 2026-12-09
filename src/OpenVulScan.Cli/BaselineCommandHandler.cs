@@ -156,11 +156,24 @@ internal static class BaselineCommandHandler
             },
             ct).ConfigureAwait(false);
 
-        if (result.Fails.Count > 0)
+        // A tree that does not compile can hide findings, so prune would delete legitimate rows.
+        if (result.Fails.Count > 0 || result.CompilerErrors.Count > 0)
         {
             foreach (var fail in result.Fails)
             {
                 await error.WriteLineAsync($"Error: analysis incomplete, {fail.Code}: {fail.Message}").ConfigureAwait(false);
+            }
+
+            foreach (var d in result.CompilerErrors.Take(5))
+            {
+                var span = d.Location.GetLineSpan();
+                await error.WriteLineAsync(
+                    $"Error: compile error {d.Id} at {span.Path}:{span.StartLinePosition.Line + 1}").ConfigureAwait(false);
+            }
+
+            if (result.CompilerErrors.Count > 5)
+            {
+                await error.WriteLineAsync($"Error: ... and {result.CompilerErrors.Count - 5} more compile error(s).").ConfigureAwait(false);
             }
 
             await error.WriteLineAsync($"The baseline was not changed: {baselinePath}").ConfigureAwait(false);

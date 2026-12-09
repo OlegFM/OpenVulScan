@@ -32,12 +32,13 @@ public sealed class BaselineCommandTests : IDisposable
     private void WriteSource(string fileName, string body) =>
         File.WriteAllText(Path.Combine(_repo, "src", fileName), body);
 
-    private static string TwoV3001OneV3005(string secondCondition = "b == b") =>
+    private static string TwoV3001OneV3005(
+        string secondCondition = "b == b", string kBody = "x = x;", string extraMember = "") =>
         "public class Test\n{\n" +
         "    private int x;\n" +
         "    public void M()\n    {\n        int a = 1;\n        if (a == a) { }\n    }\n" +
         "    public void N()\n    {\n        int b = 2;\n        if (" + secondCondition + ") { }\n    }\n" +
-        "    public void K()\n    {\n        x = x;\n    }\n}\n";
+        "    public void K()\n    {\n        " + kBody + "\n    }\n" + extraMember + "}\n";
 
     private static string OneV3001(int leadingBlankLines = 0) =>
         "public class Test\n{\n    public void M()\n    {\n" +
@@ -114,18 +115,23 @@ public sealed class BaselineCommandTests : IDisposable
     public async Task UpdateAddsOnlySelectedRulesAndKeepsOthers()
     {
         WriteConfig();
-        WriteSource("Test.cs", TwoV3001OneV3005());
-        Assert.Equal(0, (await RunAsync(BaselineOperation.Create, rules: "V3005")).Exit);
+        WriteSource("Test.cs", TwoV3001OneV3005("b == 0"));
+        Assert.Equal(0, (await RunAsync(BaselineOperation.Create, rules: "V3001,V3005")).Exit);
         var before = Rows();
-        Assert.Single(before);
+        Assert.Equal(2, before.Count);
 
+        // A new V3001 (b == b) and a new V3005 (y = y) appear; only V3001 is selected.
+        WriteSource(
+            "Test.cs",
+            TwoV3001OneV3005(extraMember: "    private int y;\n    public void Z()\n    {\n        y = y;\n    }\n"));
         var (exit, _, err) = await RunAsync(BaselineOperation.Update, rules: "V3001");
 
         Assert.True(exit == 0, err);
         var rows = Rows();
         Assert.Equal(3, rows.Count);
-        Assert.Contains(before[0], rows);
+        Assert.All(before, b => Assert.Contains(b, rows));
         Assert.Equal(2, rows.Count(r => r.StartsWith("V3001\t", StringComparison.Ordinal)));
+        Assert.Single(rows, r => r.StartsWith("V3005\t", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -134,16 +140,34 @@ public sealed class BaselineCommandTests : IDisposable
         WriteConfig();
         WriteSource("Test.cs", TwoV3001OneV3005());
         Assert.Equal(0, (await RunAsync(BaselineOperation.Create, rules: "V3001,V3005")).Exit);
+        var v3005Row = Assert.Single(Rows(), r => r.StartsWith("V3005\t", StringComparison.Ordinal));
         Assert.Equal(3, Rows().Count);
 
-        WriteSource("Test.cs", TwoV3001OneV3005("b == 0"));
+        // A V3001 and the V3005 are both fixed, but only V3001 is analyzed.
+        WriteSource("Test.cs", TwoV3001OneV3005("b == 0", "x = 1;"));
         var (exit, _, err) = await RunAsync(BaselineOperation.Prune, rules: "V3001");
 
         Assert.True(exit == 0, err);
         var rows = Rows();
         Assert.Equal(2, rows.Count);
         Assert.Single(rows, r => r.StartsWith("V3001\t", StringComparison.Ordinal));
-        Assert.Single(rows, r => r.StartsWith("V3005\t", StringComparison.Ordinal));
+        Assert.Equal(v3005Row, Assert.Single(rows, r => r.StartsWith("V3005\t", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task PruneRefusesWhenTreeDoesNotCompile()
+    {
+        WriteConfig();
+        WriteSource("Test.cs", OneV3001());
+        Assert.Equal(0, (await RunAsync(BaselineOperation.Create, rules: "V3001")).Exit);
+        var before = await File.ReadAllBytesAsync(BaselineFullPath);
+
+        WriteSource("Test.cs", OneV3001().Replace("int a = 1;", "int a = 1", StringComparison.Ordinal));
+        var (exit, _, err) = await RunAsync(BaselineOperation.Prune, rules: "V3001");
+
+        Assert.Equal(2, exit);
+        Assert.Contains("CS1002", err, StringComparison.Ordinal);
+        Assert.Equal(before, await File.ReadAllBytesAsync(BaselineFullPath));
     }
 
     [Fact]

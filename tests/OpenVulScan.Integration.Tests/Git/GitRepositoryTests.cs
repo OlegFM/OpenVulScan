@@ -1,10 +1,13 @@
 using Xunit;
+using Xunit.Abstractions;
 
 namespace OpenVulScan.Tests;
 
-public sealed class GitRepositoryTests
+public sealed class GitRepositoryTests(ITestOutputHelper output)
 {
     private static readonly CancellationToken s_ct = CancellationToken.None;
+
+    private readonly ITestOutputHelper _output = output;
 
     private static async Task<GitRepository> OpenAsync(
         string directory, IReadOnlyDictionary<string, string?>? environment = null)
@@ -34,16 +37,24 @@ public sealed class GitRepositoryTests
     }
 
     [Fact]
-    public async Task OpenReturnsNullOutsideRepository()
+    public async Task OpenReturnsNullOutsideRepoRegardlessOfLanguage()
     {
-        var parent = Path.Combine(Path.GetTempPath(), "ovs-nogit-" + Guid.NewGuid().ToString("N"));
-        var directory = Directory.CreateDirectory(Path.Combine(parent, "work")).FullName;
+        var directory = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "ovs-nogit-" + Guid.NewGuid().ToString("N"))).FullName;
         try
         {
-            // The ceiling stops discovery at `parent`, even if the temp directory lives inside some repository.
+            if (RepoPaths.FindRoot(directory) is { } enclosing)
+            {
+                _output.WriteLine($"Skipped: the temp directory lies inside the git repository '{enclosing}'.");
+                return;
+            }
+
+            // Ask git for German messages; the result must not depend on git's wording.
             var environment = new Dictionary<string, string?>
             {
-                ["GIT_CEILING_DIRECTORIES"] = parent,
+                ["LANGUAGE"] = "de",
+                ["LC_ALL"] = "de_DE.UTF-8",
+                ["LANG"] = "de_DE.UTF-8",
                 ["GIT_DIR"] = null,
             };
 
@@ -51,7 +62,26 @@ public sealed class GitRepositoryTests
         }
         finally
         {
-            Directory.Delete(parent, recursive: true);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task OpenThrowsWhenGitFileIsBroken()
+    {
+        var directory = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "ovs-badgit-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            // A linked worktree whose main repository is gone: git says "not a git repository: <gitdir>".
+            await File.WriteAllTextAsync(
+                Path.Combine(directory, ".git"), "gitdir: " + Path.Combine(directory, "missing") + "\n", s_ct);
+
+            await Assert.ThrowsAsync<GitException>(() => GitRepository.OpenAsync(directory, null, s_ct));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
         }
     }
 
@@ -148,7 +178,7 @@ public sealed class GitRepositoryTests
         File.Copy(Path.Combine(temp.Root, ".git", "index"), alternateIndex);
         temp.WriteFile("b.cs", "b\n");
         var environment = new Dictionary<string, string?> { ["GIT_INDEX_FILE"] = alternateIndex };
-        var add = await ProcessRunner.RunAsync("git", ["add", "b.cs"], temp.Root, environment, s_ct);
+        var add = await ProcessRunner.RunAsync(GitExecutable.FullPath, ["add", "b.cs"], temp.Root, environment, s_ct);
         Assert.Equal(0, add.ExitCode);
 
         var alternate = await OpenAsync(temp.Root, environment);
@@ -188,27 +218,34 @@ public sealed class GitRepositoryTests
     {
         using var temp = await TempGitRepo.CreateAsync();
         temp.WriteFile("a.cs", "one\ntwo\nthree\nfour\nfive\n");
+        temp.WriteFile("b.cs", "U1\n}\n}\n}\nU2\n");
         await temp.CommitAllAsync("init");
         await temp.GitAsync("config", "diff.mnemonicPrefix", "true");
         await temp.GitAsync("config", "diff.noprefix", "true");
         await temp.GitAsync("config", "color.ui", "always");
         await temp.GitAsync("config", "diff.interHunkContext", "10");
+        // patience anchors on the unique lines of b.cs: it would report +{2..5} -{1..4} instead of myers' +{1,5} -{1,5}.
+        await temp.GitAsync("config", "diff.algorithm", "patience");
         temp.WriteFile(".git/info/attributes", "*.cs -diff\n");
         temp.WriteFile("a.cs", "one\nADDED\ntwo\nthree\nfour\nFIVE\n");
-        await temp.GitAsync("add", "a.cs");
+        temp.WriteFile("b.cs", "U2\n}\n}\n}\nU1\n");
+        await temp.GitAsync("add", "a.cs", "b.cs");
 
         var repo = await OpenAsync(temp.Root);
 
-        var staged = Assert.Single(await repo.GetStagedLineChangesAsync(s_ct));
-        Assert.Equal("a.cs", staged.Path);
-        Assert.Equal([2, 6], staged.AddedLines.Order());
-        Assert.Equal([5], staged.RemovedLines);
+        AssertLineChanges(await repo.GetStagedLineChangesAsync(s_ct));
 
         await temp.CommitAllAsync("change");
-        var range = Assert.Single(await repo.GetRangeLineChangesAsync("HEAD~1", "HEAD", s_ct));
-        Assert.Equal("a.cs", range.Path);
-        Assert.Equal([2, 6], range.AddedLines.Order());
-        Assert.Equal([5], range.RemovedLines);
+        AssertLineChanges(await repo.GetRangeLineChangesAsync("HEAD~1", "HEAD", s_ct));
+
+        static void AssertLineChanges(IReadOnlyList<GitFileLineChanges> files)
+        {
+            Assert.Equal(["a.cs", "b.cs"], files.Select(f => f.Path));
+            Assert.Equal([2, 6], files[0].AddedLines.Order());
+            Assert.Equal([5], files[0].RemovedLines);
+            Assert.Equal([1, 5], files[1].AddedLines.Order());
+            Assert.Equal([1, 5], files[1].RemovedLines.Order());
+        }
     }
 
     [Fact]

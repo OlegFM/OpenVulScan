@@ -79,7 +79,7 @@ internal sealed class TempGitRepo : IDisposable
         await RunCheckedAsync(Root, args).ConfigureAwait(false);
 
     public Task<ProcessResult> GitRawAsync(params string[] args) =>
-        ProcessRunner.RunAsync("git", args, Root, s_isolation, CancellationToken.None);
+        ProcessRunner.RunAsync(GitExecutable.FullPath, args, Root, s_isolation, CancellationToken.None);
 
     public async Task CommitAllAsync(string message)
     {
@@ -112,7 +112,8 @@ internal sealed class TempGitRepo : IDisposable
 
     private static async Task<string> RunCheckedAsync(string directory, params string[] args)
     {
-        var result = await ProcessRunner.RunAsync("git", args, directory, s_isolation, CancellationToken.None)
+        var result = await ProcessRunner
+            .RunAsync(GitExecutable.FullPath, args, directory, s_isolation, CancellationToken.None)
             .ConfigureAwait(false);
         if (result.ExitCode != 0)
         {

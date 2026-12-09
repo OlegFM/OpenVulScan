@@ -5,18 +5,19 @@ using System.Text;
 namespace OpenVulScan;
 
 /// <summary>
-/// Read-only access to one git working tree. Every command runs as <c>git -c core.quotepath=off …</c> in
-/// <see cref="TopLevel"/>, with the given environment overrides on top of the inherited environment (so a
-/// <c>GIT_INDEX_FILE</c> set by <c>git commit</c> flows through). Unexpected exits throw <see cref="GitException"/>.
+/// Read-only access to one git working tree. Every command runs as <c>git -c core.quotepath=off …</c> (git located
+/// by <see cref="GitExecutable"/>) in <see cref="TopLevel"/>, with the given environment overrides on top of the
+/// inherited environment (so a <c>GIT_INDEX_FILE</c> set by <c>git commit</c> flows through). Unexpected exits throw
+/// <see cref="GitException"/>.
 /// </summary>
 internal sealed class GitRepository
 {
-    // Independent of the user's diff.* config and -diff attributes; whitespace-only changes are not line
-    // changes (amendment A9).
+    // Independent of the user's diff.* config (incl. diff.algorithm, so a hook and CI see the same lines) and of
+    // -diff attributes; whitespace-only changes are not line changes (amendment A9).
     private static readonly string[] s_unifiedDiffFlags =
     [
-        "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--no-relative",
-        "--ignore-space-change", "--src-prefix=a/", "--dst-prefix=b/",
+        "-U0", "-M", "--diff-algorithm=myers", "--no-color", "--no-ext-diff", "--no-textconv", "--text",
+        "--no-relative", "--ignore-space-change", "--src-prefix=a/", "--dst-prefix=b/",
     ];
 
     private static readonly UTF8Encoding s_utf8 = new(encoderShouldEmitUTF8Identifier: false);
@@ -34,7 +35,12 @@ internal sealed class GitRepository
     /// <summary>Full path of the working tree root (<c>Path.GetFullPath</c> of <c>rev-parse --show-toplevel</c>).</summary>
     public string TopLevel { get; }
 
-    /// <summary>Opens the repository containing <paramref name="startDirectory"/>; null when there is none.</summary>
+    /// <summary>
+    /// Opens the repository containing <paramref name="startDirectory"/>. Null only when git fails and no
+    /// <c>.git</c> directory or file exists in <paramref name="startDirectory"/> or any ancestor; every other
+    /// failure (a broken <c>.git</c> file, dubious ownership, …) is a <see cref="GitException"/>. The decision never
+    /// depends on git's (translatable) message.
+    /// </summary>
     public static async Task<GitRepository?> OpenAsync(
         string startDirectory, IReadOnlyDictionary<string, string?>? environment, CancellationToken ct)
     {
@@ -44,9 +50,7 @@ internal sealed class GitRepository
         var result = await RunGitAsync(args, startDirectory, environment, ct).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
-            return result.Stderr.Contains("not a git repository", StringComparison.OrdinalIgnoreCase)
-                ? null
-                : throw Failure(args, result);
+            return HasGitEntryInAncestors(startDirectory) ? throw Failure(args, result) : null;
         }
 
         var lines = OutputLines(result.Stdout, "git rev-parse --show-toplevel");
@@ -218,7 +222,8 @@ internal sealed class GitRepository
         try
         {
             return await ProcessRunner.RunAsync(
-                "git", ["-c", "core.quotepath=off", .. args], workingDirectory, environment, ct).ConfigureAwait(false);
+                    GitExecutable.FullPath, ["-c", "core.quotepath=off", .. args], workingDirectory, environment, ct)
+                .ConfigureAwait(false);
         }
         catch (Win32Exception ex)
         {
@@ -240,6 +245,22 @@ internal sealed class GitRepository
         }
 
         return NameStatusParser.DecodeStrict(output.AsSpan(0, output.Length - 1)).Split('\n');
+    }
+
+    private static bool HasGitEntryInAncestors(string startDirectory)
+    {
+        for (var directory = new DirectoryInfo(Path.GetFullPath(startDirectory));
+             directory is not null;
+             directory = directory.Parent)
+        {
+            var git = Path.Combine(directory.FullName, ".git");
+            if (Directory.Exists(git) || File.Exists(git))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsObjectId(string value) =>

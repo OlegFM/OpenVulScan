@@ -7,6 +7,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **`.openvulscan.json` loader** — `OpenVulScanConfigLoader.Parse` reads the commit-gate config
+  (`solution`, `baseline`, `gate.rules`, `exclude`). Comments and trailing commas are allowed;
+  unknown properties, wrong types and rooted or `..` paths are rejected with a `ConfigException`
+  naming the property; `\` is normalised to `/`.
 - **Rule selection** — `analyze` accepts `--rules <codes>` and `--tags <tags>` (comma-separated)
   to run only the listed rules and the rules carrying any listed tag (for example
   `--tags null-safety`). Unknown codes or tags exit 2 before the project is loaded. Rules that

@@ -387,7 +387,8 @@ public sealed class ShellCommandGuardTests
         ("git restore -s HEAD~1 src/a.cs", "", false),
         ("Remove-Item Env:FOO", "", false),
         ("echo x > C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\x.txt", "", false),
-        ("Set-Content global.json::$DATA x", "", true),
+        // NTFS alternate data streams exist only on Windows; elsewhere "global.json::$DATA" is another file.
+        ("Set-Content global.json::$DATA x", "", OperatingSystem.IsWindows()),
     ];
 
     [Fact]

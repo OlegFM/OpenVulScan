@@ -330,6 +330,12 @@ public sealed class ClaudeCodeGuardTests
     [Fact]
     public async Task NetworkPathEditIsJudgedByItsMarkers()
     {
+        // "//host/share" is a UNC path only on Windows; elsewhere a leading "//" is "/" and shares are mounted local paths.
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         var cwd = Path.GetTempPath();
         var silencing = Hook("Write", new { file_path = "//nohost.invalid/share/src/A.cs", content = "// ovs:disable V3080\nclass A { }\n" }, cwd);
         var plain = Hook("Write", new { file_path = "//nohost.invalid/share/src/A.cs", content = "class A { }\n" }, cwd);

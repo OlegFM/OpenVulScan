@@ -19,7 +19,7 @@ internal sealed class GitRepository
     [
         "-U0", "-M", "--diff-algorithm=myers", "--indent-heuristic", "--inter-hunk-context=0", "--submodule=short",
         "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--no-relative", "--ignore-all-space",
-        "--src-prefix=a/", "--dst-prefix=b/",
+        "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=none",
     ];
 
     private static readonly UTF8Encoding s_utf8 = new(encoderShouldEmitUTF8Identifier: false);
@@ -66,12 +66,12 @@ internal sealed class GitRepository
 
     /// <summary>Index vs HEAD (<c>diff --cached --name-status -z -M</c>); on an unborn branch, vs the empty tree.</summary>
     public async Task<IReadOnlyList<GitChange>> GetStagedChangesAsync(CancellationToken ct) =>
-        NameStatusParser.Parse(await RunCheckedAsync(["diff", "--cached", "--name-status", "-z", "-M"], ct)
+        NameStatusParser.Parse(await RunCheckedAsync(["diff", "--cached", "--name-status", "-z", "-M", "--ignore-submodules=none"], ct)
             .ConfigureAwait(false));
 
     /// <summary>Working tree vs index (<c>diff --name-status -z</c>).</summary>
     public async Task<IReadOnlyList<GitChange>> GetUnstagedChangesAsync(CancellationToken ct) =>
-        NameStatusParser.Parse(await RunCheckedAsync(["diff", "--name-status", "-z"], ct).ConfigureAwait(false));
+        NameStatusParser.Parse(await RunCheckedAsync(["diff", "--name-status", "-z", "--ignore-submodules=none"], ct).ConfigureAwait(false));
 
     /// <summary>Untracked, not ignored files (<c>ls-files --others --exclude-standard -z</c>).</summary>
     public async Task<IReadOnlyList<string>> GetUntrackedFilesAsync(CancellationToken ct) =>
@@ -151,7 +151,7 @@ internal sealed class GitRepository
     {
         RequireRev(from);
         RequireRev(to);
-        return NameStatusParser.Parse(await RunCheckedAsync(["diff", "--name-status", "-z", "-M", from, to, "--"], ct)
+        return NameStatusParser.Parse(await RunCheckedAsync(["diff", "--name-status", "-z", "-M", "--ignore-submodules=none", from, to, "--"], ct)
             .ConfigureAwait(false));
     }
 

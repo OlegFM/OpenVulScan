@@ -414,4 +414,61 @@ public sealed class GitRepositoryTests(ITestOutputHelper output)
         Assert.True(Path.IsPathFullyQualified(hooks));
         Assert.Equal(Path.GetFullPath(Path.Combine(temp.Root, ".githooks")), hooks);
     }
+
+    private const string Nl = "\n";
+
+    private static async Task<string> AddGitlinkAsync(TempGitRepo temp)
+    {
+        temp.WriteFile("a.cs", "a" + Nl);
+        temp.WriteFile(
+            ".gitmodules",
+            "[submodule \"sub\"]" + Nl + "\tpath = sub" + Nl + "\turl = ./other" + Nl + "\tignore = all" + Nl);
+        await temp.CommitAllAsync("init").ConfigureAwait(false);
+        var oid = await HeadAsync(temp).ConfigureAwait(false);
+        await temp.GitAsync("update-index", "--add", "--cacheinfo", "160000," + oid + ",sub").ConfigureAwait(false);
+        return oid;
+    }
+
+    [Fact]
+    public async Task StagedGitlinkIsListedDespiteIgnoreAll()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        var oid = await AddGitlinkAsync(temp);
+        var repo = await OpenAsync(temp.Root);
+
+        Assert.Equal([new GitChange('A', "sub", null)], await repo.GetStagedChangesAsync(s_ct));
+
+        // Line changes still parse: the gitlink section is "+Subproject commit <oid>".
+        var lines = await repo.GetStagedLineChangesAsync(s_ct);
+        Assert.Contains(lines, f => f.Path == "sub" && f.AddedLines.Count == 1);
+        Assert.Equal(40, oid.Length);
+    }
+
+    [Fact]
+    public async Task RangeGitlinkIsListedDespiteIgnoreAll()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        var oid = await AddGitlinkAsync(temp);
+        await temp.GitAsync("commit", "-q", "-m", "link");
+        var repo = await OpenAsync(temp.Root);
+
+        Assert.Equal([new GitChange('A', "sub", null)], await repo.GetRangeChangesAsync(oid, "HEAD", s_ct));
+    }
+
+    [Fact]
+    public async Task StagedGitlinkUpdateIsListedDespiteIgnoreAll()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        var oid = await AddGitlinkAsync(temp);
+        await temp.GitAsync("commit", "-q", "-m", "link");
+        temp.WriteFile("a.cs", "a2" + Nl);
+        await temp.GitAsync("add", "a.cs");
+        await temp.GitAsync("commit", "-q", "-m", "second");
+        var second = await HeadAsync(temp);
+        await temp.GitAsync("update-index", "--cacheinfo", "160000," + second + ",sub");
+        var repo = await OpenAsync(temp.Root);
+
+        Assert.Equal([new GitChange('M', "sub", null)], await repo.GetStagedChangesAsync(s_ct));
+        Assert.NotEqual(oid, second);
+    }
 }

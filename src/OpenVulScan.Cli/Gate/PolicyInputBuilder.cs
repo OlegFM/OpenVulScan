@@ -141,7 +141,7 @@ internal static class PolicyInputBuilder
                 && (IsExcluded(change.OldPath, baselinePath, exclude)
                     || GateFileKinds.GetCategory(change.OldPath) != GateFileKinds.GetCategory(change.Path))))
         {
-            return AsAdded(change, newText, others);
+            return AsAdded(change, newText, others, oldText: null);
         }
 
         // Null without a hunk: a pure rename, a mode change, or a whitespace-only change (refined below).
@@ -177,7 +177,7 @@ internal static class PolicyInputBuilder
     /// entries and other old-side markers stay visible; <see cref="PolicyFileInput.TreatedAsAdded"/> tells consumers
     /// that the line sets are not git's.
     /// </summary>
-    private static PolicyFileInput AsAdded(GitChange change, string? newText, IReadOnlyList<string?> others, string? oldText = null)
+    private static PolicyFileInput AsAdded(GitChange change, string? newText, IReadOnlyList<string?> others, string? oldText)
     {
         var count = newText is null ? 0 : new GitLines(newText).Count;
         var removed = oldText is null ? s_noLines : Enumerable.Range(1, new GitLines(oldText).Count).ToHashSet();

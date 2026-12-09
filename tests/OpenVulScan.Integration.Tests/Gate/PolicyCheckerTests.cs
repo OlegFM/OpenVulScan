@@ -121,6 +121,18 @@ public sealed class PolicyCheckerTests
     }
 
     [Fact]
+    public void RemovingWholePairFromTreatedAsAddedFileWithConditionalsIsAllowed()
+    {
+        // Every new line counts as added, so the #if line is "added"; the removed pair's old enable-block must not
+        // make that a violation when the new text holds no enable-block.
+        var old = Lines("// ovs:disable-block V3080", "class C", "{", "}", "// ovs:enable-block V3080", "class D { }");
+        var withoutPair = Lines("#if DEBUG", "class C", "{", "}", "#endif", "class D { }");
+        var input = Change("src/C.cs", old, withoutPair, added: [1, 2, 3, 4, 5, 6], removed: [1, 2, 3, 4, 5, 6]) with { TreatedAsAdded = true };
+
+        Assert.Empty(Check(input));
+    }
+
+    [Fact]
     public void RemovingUnpairedEnableBlockIsAllowed()
     {
         var old = Lines("class C", "{", "}", "// ovs:enable-block V3080", "class D { }");
@@ -565,6 +577,18 @@ public sealed class PolicyCheckerTests
             Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2)),
             Summary(Check(Change("src/App/App.csproj", plain, openImport, added: [2], others: [conditionedImport]))));
         Assert.Empty(Check(Change("src/App/App.csproj", plain, openImport, added: [2], others: [openImport])));
+    }
+
+    [Fact]
+    public void OtherParentImportWithoutParsedConditionDoesNotVouch()
+    {
+        // Ruling R50: an unparsable project falls back to the regex scan, where Condition is null on both sides.
+        var plain = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "</Project>");
+        var broken = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "  <Import Project=\"S.targets\" Sdk=\"Evil.Sdk\" />", "</Project");
+
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2)),
+            Summary(Check(Change("src/App/App.csproj", plain, broken, added: [2], others: [broken]))));
     }
 
     [Fact]

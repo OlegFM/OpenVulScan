@@ -35,8 +35,9 @@ internal sealed record PolicyFileInput(
     IReadOnlyList<string?> OtherParentTexts)
 {
     /// <summary>
-    /// The line sets are not git's: every new line is added (and every old line removed) because git's numbering of
-    /// the file is untrustworthy (rulings R22, R37, R43, R54).
+    /// The line sets are not git's: every new line is added because git's numbering of the file is untrustworthy
+    /// (rulings R22, R37, R43, R54). Every old line is removed too, except on the R22 and added-file paths, which
+    /// carry no old text or none that counts.
     /// </summary>
     public bool TreatedAsAdded { get; init; }
 }
@@ -158,7 +159,8 @@ internal static partial class PolicyChecker
                     m.Kind == SilencingKind.SdkReference
                     && m.OnImport == marker.OnImport
                     && (marker.OnImport
-                        ? string.Equals(m.Condition, marker.Condition, StringComparison.Ordinal)
+                        ? m.Condition is not null
+                            && string.Equals(m.Condition, marker.Condition, StringComparison.Ordinal)
                             && string.Equals(m.Text, marker.Text, StringComparison.Ordinal)
                         : m.Condition is { Length: 0 } && string.Equals(m.Text, marker.Text, StringComparison.OrdinalIgnoreCase)))))
             {
@@ -434,7 +436,8 @@ internal static partial class PolicyChecker
         var file = context.File;
         if (!GateFileKinds.IsCSharp(context.Path)
             || file.NewText is null
-            || !context.OldMarkers.Concat(context.NewMarkers).Any(m => m.Kind == SilencingKind.OvsEnableBlock))
+            || !(context.NewMarkers.Any(m => m.Kind == SilencingKind.OvsEnableBlock)
+                || (!file.TreatedAsAdded && context.OldMarkers.Any(m => m.Kind == SilencingKind.OvsEnableBlock))))
         {
             return;
         }
@@ -859,7 +862,8 @@ internal static partial class PolicyChecker
 
         /// <summary>Whether <see cref="CheckScopeWidening"/> runs: a C# file with both sides and no other parent.</summary>
         public bool ScopeCheckApplies =>
-            GateFileKinds.IsCSharp(Path) && File.OldText is not null && File.NewText is not null && File.OtherParentTexts.Count == 0;
+            GateFileKinds.IsCSharp(Path) && !File.TreatedAsAdded
+            && File.OldText is not null && File.NewText is not null && File.OtherParentTexts.Count == 0;
 
         /// <summary>Unchanged new line to its old line: the i-th unchanged new line is the i-th unchanged old line.</summary>
         public Dictionary<int, int> NewToOld

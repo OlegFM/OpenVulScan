@@ -138,6 +138,8 @@ an adversary. The CI gate in range mode (`--worktree --policy-range`) is the aut
   and neither are MSBuild inputs such as `Directory.Build.rsp`. Imports and items with
   extensions other than `.props`, `.targets` and `.projitems` are policy violations (an
   imported project file is one too; ruling R49).
+- A pre-existing human import of a project file: an escaping `<Compile Include>` that an agent adds
+  inside the imported `.csproj` is measured from its own directory, not from the importing project.
 - EF migration `*.Designer.cs` files carry an auto-generated header, so an agent commit of a
   migration is a policy violation; the human commits migrations.
 - The suppression-marker scanner of the policy is a superset of the engine's parser: an odd

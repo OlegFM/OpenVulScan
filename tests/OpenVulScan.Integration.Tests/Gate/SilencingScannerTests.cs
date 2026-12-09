@@ -613,6 +613,26 @@ public sealed class SilencingScannerTests
     }
 
     [Fact]
+    public void WhenAncestorCarriesEarlierSiblingConditions()
+    {
+        // Ruling R52: a later When takes effect only when the earlier ones failed.
+        var text = Lines(
+            "<Project>",
+            "  <Choose>",
+            "    <When Condition=\"'$(A)' == '1'\" />",
+            "    <When Condition=\"'$(B)' == '1'\">",
+            "      <Import Project=\"a.targets\" Sdk=\"X.Sdk\" />",
+            "    </When>",
+            "  </Choose>",
+            "</Project>");
+
+        var marker = Assert.Single(SilencingScanner.Scan("src/App/App.csproj", text), m => m.Text == "X.Sdk");
+
+        Assert.Contains("'$(A)' == '1'", marker.Condition, StringComparison.Ordinal);
+        Assert.Contains("'$(B)' == '1'", marker.Condition, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SdkOtherThanMicrosoftNetSdkIsMarker()
     {
         var text = Lines(

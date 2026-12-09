@@ -31,6 +31,25 @@ public sealed class GateCommitFlowTests
     }
 
     [Fact]
+    public async Task LoneCarriageReturnFileIsUnsuppressibleThroughout()
+    {
+        // GateRunner `|| file.TreatedAsAdded`: git's line numbers are not Roslyn's for a lone CR, so every line is an agent line.
+        using var temp = await LightGateRepo.CreateCommittedAsync();
+        temp.WriteFile("App/A.cs", "class A\r{\n}\n");
+        await temp.CommitAllAsync("lone CR");
+        const string Edited = "class A\r{\n    int x;\n}\n";
+        temp.WriteFile("App/A.cs", Edited);
+        await temp.GitAsync("add", "App/A.cs");
+        var analysis = new FakeAnalysis(() => LightGateRepo.CleanResult(temp));
+
+        var report = await GateRunner.RunAsync(Options(temp), analysis.RunAsync, CancellationToken.None);
+
+        Assert.Equal(GateExitCode.Pass, report.ExitCode);
+        var expected = Enumerable.Range(1, Microsoft.CodeAnalysis.Text.SourceText.From(Edited).Lines.Count);
+        Assert.Equal(expected, analysis.Requests[0].UnsuppressibleLines![Path.Combine(temp.Root, "App", "A.cs")].Order());
+    }
+
+    [Fact]
     public async Task NewFindingBlocks()
     {
         using var temp = await CreateAsync();

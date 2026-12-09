@@ -114,6 +114,7 @@ public sealed class PolicyInputBuilderTests
         var input = await BuildStagedAsync(temp);
 
         Assert.Equal(["src/E.cs", "src/G.cs"], input.Files.Select(f => f.Change.Path));
+        Assert.All(input.Files, f => Assert.True(f.TreatedAsAdded));
         Assert.All(input.Files, f => Assert.NotNull(f.OldText));
         Assert.All(input.Files, f => Assert.Equal(Enumerable.Range(1, new GitLines(f.OldText!).Count), f.RemovedLines.Order()));
         Assert.Equal([1, 2, 3], input.Files[1].AddedLines.Order());
@@ -134,6 +135,7 @@ public sealed class PolicyInputBuilderTests
         var input = await BuildStagedAsync(temp);
 
         var file = Assert.Single(input.Files);
+        Assert.True(file.TreatedAsAdded);
         Assert.NotNull(file.OldText);
         Assert.Equal([1, 2], file.RemovedLines.Order());
         Assert.Equal([1, 2], file.AddedLines.Order());
@@ -210,6 +212,7 @@ public sealed class PolicyInputBuilderTests
         var input = await BuildStagedAsync(temp);
 
         Assert.Equal(["src/A.cs", "src/B.cs", "src/C.cs"], input.Files.Select(f => f.Change.Path));
+        Assert.All(input.Files, f => Assert.True(f.TreatedAsAdded));
         Assert.All(input.Files, f => Assert.NotNull(f.OldText));
         Assert.Equal([1, 2, 3], input.Files[0].AddedLines.Order());
         Assert.Equal([1, 2], input.Files[1].AddedLines.Order());

@@ -204,7 +204,7 @@ internal static class BaselineFile
     }
 
     /// <summary>
-    /// True when the path is gone. A path that escapes the base is never probed (UNC paths would open an
+    /// True when the path exists. A path that escapes the base is never probed (UNC paths would open an
     /// SMB connection) and counts as existing, so it can never become an orphan match.
     /// </summary>
     public static bool BaselinePathExists(string pathBase, string repoRelativePath)

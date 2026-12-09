@@ -28,4 +28,38 @@ public sealed class GatePolicyRangeTests
         Assert.Equal(CalcPath, change.Path);
         Assert.Equal(15, change.Line);
     }
+
+    [Fact]
+    public async Task RangeThatDeletesTheConfigDidNotRun()
+    {
+        using var temp = await CreateAsync();
+        var from = (await temp.GitAsync("rev-parse", "HEAD")).Trim();
+        temp.DeleteFile(".openvulscan.json");
+        await HumanCommitAsync(temp, "human: drop the config");
+        var to = (await temp.GitAsync("rev-parse", "HEAD")).Trim();
+
+        var report = await RunGateAsync(temp, new GateOptions(temp.Root, Worktree: true, PolicyRange: $"{from}..{to}"));
+
+        Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
+        Assert.Contains("config deleted in", report.Notice, StringComparison.Ordinal);
+        var change = Assert.Single(report.PolicyChangesForReview, c => c.Path == ".openvulscan.json");
+        Assert.Equal(PolicyViolationKind.ProtectedFileChanged, change.Kind);
+    }
+
+    [Fact]
+    public async Task MissingConfigWithoutRangeOrAbsentAtFromStaysNotAdopted()
+    {
+        using var temp = await CreateAsync();
+        temp.DeleteFile(".openvulscan.json");
+        await HumanCommitAsync(temp, "human: drop the config");
+        var head = (await temp.GitAsync("rev-parse", "HEAD")).Trim();
+
+        var noRange = await RunGateAsync(temp, new GateOptions(temp.Root, Worktree: true, PolicyRange: null));
+        var absentAtFrom = await RunGateAsync(temp, new GateOptions(temp.Root, Worktree: true, PolicyRange: $"{head}..{head}"));
+
+        Assert.Equal("not-adopted", noRange.Status);
+        Assert.Equal(GateExitCode.Pass, noRange.ExitCode);
+        Assert.Equal("not-adopted", absentAtFrom.Status);
+        Assert.Equal(GateExitCode.Pass, absentAtFrom.ExitCode);
+    }
 }

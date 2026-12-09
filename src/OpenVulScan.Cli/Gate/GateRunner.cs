@@ -38,6 +38,8 @@ internal static class GateRunner
 
     private static readonly TimeSpan s_defaultDeadline = TimeSpan.FromMinutes(9);
 
+    private static readonly IReadOnlyDictionary<string, string?> s_noOverlay = new Dictionary<string, string?>();
+
     private static readonly JsonDocumentOptions s_manifestOptions = new()
     {
         AllowTrailingCommas = true,
@@ -110,7 +112,12 @@ internal static class GateRunner
         var configText = await ReadAsync(repo, GateFileKinds.ConfigPath, worktree, ct).ConfigureAwait(false);
         if (configText is null)
         {
-            return worktree || await repo.ReadCommitFileAsync(Head, GateFileKinds.ConfigPath, ct).ConfigureAwait(false) is null
+            if (worktree)
+            {
+                return await WorktreeMissingConfigAsync(repo, options.PolicyRange, ct).ConfigureAwait(false);
+            }
+
+            return await repo.ReadCommitFileAsync(Head, GateFileKinds.ConfigPath, ct).ConfigureAwait(false) is null
                 ? new GateReport { Status = "not-adopted" }
                 : Decide(
                     new GateReport
@@ -189,7 +196,8 @@ internal static class GateRunner
         var request = new AnalysisRequest(RepoPaths.ToFullPath(repo.TopLevel, config.Solution))
         {
             RuleCodes = config.GateRules.ToHashSet(StringComparer.Ordinal),
-            Overlay = snapshot is null || snapshot.Overlay.Count == 0 ? null : snapshot.Overlay,
+            // Never null: a null overlay would keep the compile_commands.json ad-hoc fallback alive (silent partial analysis).
+            Overlay = snapshot?.Overlay ?? s_noOverlay,
             UnsuppressibleLines = policy is null ? null : await UnsuppressibleLinesAsync(repo, policy, ct).ConfigureAwait(false),
         };
         if (options.ChangeCurrentDirectory)
@@ -246,6 +254,34 @@ internal static class GateRunner
         return report.CompileErrors.Count > 0 && report.CompileErrors.All(e => !e.Blocking)
             ? DidNotRun(report, "compile errors that also exist at HEAD (pre-existing breakage or an environment problem)")
             : Decide(report, didNotRun: false);
+    }
+
+    /// <summary>
+    /// Worktree mode without <c>.openvulscan.json</c> on disk: not adopted, unless the CI range's <c>from</c> revision
+    /// had the config, i.e. the range deletes it (exit 2; the range's policy changes are listed for review).
+    /// </summary>
+    private static async Task<GateReport> WorktreeMissingConfigAsync(GitRepository repo, string? range, CancellationToken ct)
+    {
+        var notAdopted = new GateReport { Status = "not-adopted" };
+        var separator = range?.IndexOf("..", StringComparison.Ordinal) ?? -1;
+        if (range is null || separator <= 0 || separator + 2 >= range.Length)
+        {
+            return notAdopted;
+        }
+
+        var from = range[..separator];
+        var to = range[(separator + 2)..];
+        if (await repo.ReadCommitFileAsync(from, GateFileKinds.ConfigPath, ct).ConfigureAwait(false) is null)
+        {
+            return notAdopted;
+        }
+
+        var input = await PolicyInputBuilder
+            .BuildRangeAsync(repo, from, to, OpenVulScanConfigLoader.DefaultBaseline, [], ct)
+            .ConfigureAwait(false);
+        return DidNotRun(
+            new GateReport { PolicyChangesForReview = PolicyChecker.Check(input) },
+            $"config deleted in {range}: {GateFileKinds.ConfigPath} exists at {from} but is missing from the working tree");
     }
 
     /// <summary>

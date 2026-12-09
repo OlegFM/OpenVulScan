@@ -213,4 +213,44 @@ public sealed class GateEnvironmentTests
         Assert.Equal(".openvulscan.json", violation.Path);
         Assert.Equal(0, analysis.Calls);
     }
+
+    [Fact]
+    public async Task GateAlwaysPassesANonNullOverlay()
+    {
+        using var temp = await CreateAsync();
+        var requests = new List<AnalysisRequest>();
+        Task<AnalysisResult> Capture(AnalysisRequest request, CancellationToken ct)
+        {
+            requests.Add(request);
+            return AnalysisRunner.RunAsync(request, ct);
+        }
+
+        await RunGateAsync(temp, new GateOptions(temp.Root, Worktree: true, PolicyRange: null), Capture);
+        await StageCleanChangeAsync(temp);
+        await RunGateAsync(temp, Options(temp), Capture);
+
+        Assert.NotEmpty(requests);
+        Assert.All(requests, r => Assert.NotNull(r.Overlay));
+    }
+
+    [Fact]
+    public async Task LoadFailureWithCompileCommandsFallbackIsDidNotRun()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile(
+            "Test.csproj",
+            "<Project Sdk=\"Fake.Sdk/99.0.0\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n");
+        temp.WriteFile("Program.cs", "public class Program { }\n");
+        var runtime = typeof(object).Assembly.Location.Replace("\\", "\\\\", StringComparison.Ordinal);
+        temp.WriteFile(
+            "compile_commands.json",
+            "{ \"compilation\": { \"assemblyName\": \"T\", \"language\": \"C#\", \"sources\": [\"Program.cs\"], "
+            + "\"references\": [\"" + runtime + "\"], \"preprocessorSymbols\": [] } }\n");
+        temp.WriteFile(".openvulscan.json", "{ \"solution\": \"Test.csproj\", \"gate\": { \"rules\": [\"V3001\"] } }\n");
+        await temp.CommitAllAsync("init");
+
+        var report = await RunGateAsync(temp, new GateOptions(temp.Root, Worktree: true, PolicyRange: null));
+
+        Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
+    }
 }

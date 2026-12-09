@@ -54,8 +54,12 @@ public sealed class PolicyCheckerTests
     {
         var violations = Check(Change("src/C.cs", s_plainClass, s_suppressedClass, added: [3]));
 
-        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 3)), Summary(violations));
+        // The directive itself, and the scope check for the unchanged line it now covers (ruling R41).
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 3), (PolicyViolationKind.SuppressionAdded, "src/C.cs", 4)),
+            Summary(violations));
         Assert.Contains("// ovs:disable-next-line V3080", violations[0].Detail, StringComparison.Ordinal);
+        Assert.Equal("suppression scope widened over unchanged lines 4..4 (V3080)", violations[1].Detail);
     }
 
     [Fact]
@@ -70,7 +74,9 @@ public sealed class PolicyCheckerTests
 
         var violations = Check(Change("src/C.cs", old, moved, added: [10], removed: [3]));
 
-        Assert.Equal(Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 10)), Summary(violations));
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 10), (PolicyViolationKind.SuppressionAdded, "src/C.cs", 11)),
+            Summary(violations));
     }
 
     [Fact]
@@ -100,7 +106,9 @@ public sealed class PolicyCheckerTests
 
         var violations = Check(Change("src/C.cs", s_block, withoutEnable, removed: [5]));
 
-        Assert.Equal(Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 5)), Summary(violations));
+        Assert.Equal(
+            Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 5), (PolicyViolationKind.SuppressionAdded, "src/C.cs", 5)),
+            Summary(violations));
         Assert.Empty(Check(Change("src/C.cs", s_block, null, removed: [1, 2, 3, 4, 5, 6], status: 'D')));
     }
 
@@ -137,7 +145,10 @@ public sealed class PolicyCheckerTests
 
         var violations = Check(Change("src/C.cs", old, edited, removed: [5, 10]));
 
-        Assert.Equal(Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 5)), Summary(violations));
+        Assert.Equal(
+            Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 5), (PolicyViolationKind.SuppressionAdded, "src/C.cs", 5)),
+            Summary(violations));
+        Assert.Equal("suppression scope widened over unchanged lines 5..8 (V3080)", violations[1].Detail);
     }
 
     // ---- other parents (A2) ----------------------------------------------------------------------------------
@@ -283,7 +294,65 @@ public sealed class PolicyCheckerTests
 
         var violations = Check(Change("src/C.cs", old, moved, added: [5], removed: [7]));
 
-        Assert.Equal(Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 7)), Summary(violations));
+        // The scope check under the Debug symbols (R40b) sees the block run on over `int c;` and `}`.
+        Assert.Equal(
+            Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 7), (PolicyViolationKind.SuppressionAdded, "src/C.cs", 8)),
+            Summary(violations));
+        Assert.Contains("Debug", violations[1].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MovingEnableBlockOfDebugOnlyDisableBlockIsViolation()
+    {
+        // The disable-block exists only under DEBUG: without symbols nothing is suppressed on either side.
+        var old = Lines(
+            "class C", "{", "#if DEBUG", "    // ovs:disable-block V3080", "#endif", "    void M1() { a(); }",
+            "    // ovs:enable-block V3080", "    void M2() { b(); }", "    void M3() { c(); }", "}");
+        var moved = Lines(
+            "class C", "{", "#if DEBUG", "    // ovs:disable-block V3080", "#endif", "    void M1() { a(); }",
+            "    void M2() { b(); }", "    void M3() { c(); }", "    // ovs:enable-block V3080", "}");
+
+        var violations = Check(Change("src/C.cs", old, moved, added: [9], removed: [7]));
+
+        Assert.Equal(
+            Expect((PolicyViolationKind.EnableBlockRemoved, "src/C.cs", 7), (PolicyViolationKind.SuppressionAdded, "src/C.cs", 7)),
+            Summary(violations));
+        Assert.StartsWith("suppression scope widened over unchanged lines 7..8 (V3080)", violations[1].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SymbolDependentCommentWrapIsViolation()
+    {
+        // `/*` and `*/` are disabled text without symbols; under DEBUG they comment out the enable-block between them.
+        var old = Lines(
+            "class C", "{", "    // ovs:disable-block V3080", "    int a;", "#if DEBUG", "    int d1;", "#endif",
+            "    // ovs:enable-block V3080", "#if DEBUG", "    int d2;", "#endif", "    int b;", "}");
+        var wrapped = Lines(
+            "class C", "{", "    // ovs:disable-block V3080", "    int a;", "#if DEBUG", "    int d1;", "    /*", "#endif",
+            "    // ovs:enable-block V3080", "#if DEBUG", "    */", "    int d2;", "#endif", "    int b;", "}");
+
+        var violations = Check(Change("src/C.cs", old, wrapped, added: [7, 11]));
+
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 10), (PolicyViolationKind.SuppressionAdded, "src/C.cs", 12)),
+            Summary(violations));
+        Assert.All(violations, v => Assert.Contains("Debug", v.Detail, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ScopeWideningIsReportedAlongsideOtherViolations()
+    {
+        // A decoy directive on an added line must not hide the widening by a tab after a human enable-block.
+        var decoyed = Lines(
+            "class C", "{", "    // ovs:disable V3080", "    // ovs:disable-block V3080", "    int a;",
+            "    // ovs:enable-block\tV3080", "    int b;", "    int c;", "}");
+
+        var violations = Check(Change("src/C.cs", s_humanBlock, decoyed, added: [3]));
+
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 3), (PolicyViolationKind.SuppressionAdded, "src/C.cs", 7)),
+            Summary(violations));
+        Assert.Equal("suppression scope widened over unchanged lines 7..9 (V3080)", violations[1].Detail);
     }
 
     // ---- markers activated on unchanged lines (R26a) ---------------------------------------------------------
@@ -343,7 +412,8 @@ public sealed class PolicyCheckerTests
         Assert.Equal(
             Expect(
                 (PolicyViolationKind.SilencingRouteAdded, "src/C.cs", 3),
-                (PolicyViolationKind.SilencingRouteAdded, "src/C.cs", 5)),
+                (PolicyViolationKind.SilencingRouteAdded, "src/C.cs", 5),
+                (PolicyViolationKind.SuppressionAdded, "src/C.cs", 6)),
             Summary(violations));
         Assert.Empty(Check(Change("src/D.cs", Lines("class C { }", "class D { }"), unrelated, added: [2, 4])));
     }
@@ -408,6 +478,47 @@ public sealed class PolicyCheckerTests
             new PolicyInput([], Baseline, new HashSet<string>(StringComparer.Ordinal)) { SymlinkPaths = ["src/Legacy"] });
 
         Assert.Equal(Expect((PolicyViolationKind.SilencingRouteAdded, "src/Legacy", null)), Summary(violations));
+    }
+
+    [Fact]
+    public void StagedGitlinkIsViolation()
+    {
+        var violations = PolicyChecker.Check(
+            new PolicyInput([], Baseline, new HashSet<string>(StringComparer.Ordinal)) { GitlinkPaths = ["lib/sub"] });
+
+        var violation = Assert.Single(violations);
+        Assert.Equal((PolicyViolationKind.SilencingRouteAdded, "lib/sub", (int?)null), (violation.Kind, violation.Path, violation.Line));
+        Assert.Contains("160000", violation.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AddedForeignSdkAndEscapingPathsAreViolations()
+    {
+        var old = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ItemGroup>", "  </ItemGroup>", "</Project>");
+        var edited = Lines(
+            "<Project Sdk=\"MSBuild.Sdk.Extras/3.0.44\">",
+            "  <Import Project=\"../../../outside.props\" />",
+            "  <ItemGroup>",
+            "    <Compile Include=\"$(SharedSources)/*.cs\" />",
+            "    <Compile Include=\"../Shared/*.cs\" />",
+            "  </ItemGroup>",
+            "</Project>");
+
+        var violations = Check(Change("src/App/App.csproj", old, edited, added: [1, 2, 4, 5], removed: [1]));
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 1),
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2),
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 4)),
+            Summary(violations));
+
+        // An existing foreign SDK marks its start tag only: editing inside the project stays allowed.
+        var extras = Lines("<Project Sdk=\"MSBuild.Sdk.Extras/3.0.44\">", "  <PropertyGroup>", "  </PropertyGroup>", "</Project>");
+        var withNullable = Lines(
+            "<Project Sdk=\"MSBuild.Sdk.Extras/3.0.44\">", "  <PropertyGroup>", "    <Nullable>enable</Nullable>",
+            "  </PropertyGroup>", "</Project>");
+        Assert.Empty(Check(Change("src/App/App.csproj", extras, withNullable, added: [3])));
     }
 
     private static readonly string s_slnxBoth = Lines(

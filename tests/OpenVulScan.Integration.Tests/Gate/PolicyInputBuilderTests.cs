@@ -55,8 +55,111 @@ public sealed class PolicyInputBuilderTests
         Assert.Empty(file.OtherParentTexts);
         Assert.Contains("src/C.cs", input.NewSidePaths);
         Assert.Equal(
-            Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 10)),
+            Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 10), (PolicyViolationKind.SuppressionAdded, "src/C.cs", 11)),
             Summary(PolicyChecker.Check(input)));
+    }
+
+    [Fact]
+    public async Task IntraLineWhitespaceChangeActivatingSuppressMessageIsViolation()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile(
+            "src/C.cs",
+            Lines(
+                "class C", "{", "    [SuppressMessage(\"OpenVulScan\", \"V30 80\")]", "    void M() { }",
+                "    [SuppressMessage(\"Open VulScan\", \"V3080\")]", "    void N() { }", "}"));
+        temp.WriteFile(
+            "src/App/App.csproj",
+            Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ItemGroup>", "    <Compile Remove=\"Legacy /**\" />", "  </ItemGroup>", "</Project>"));
+        await temp.CommitAllAsync("init");
+
+        // Whitespace removed inside lines: the whitespace-insensitive diff reports nothing (ruling R36).
+        temp.WriteFile(
+            "src/C.cs",
+            Lines(
+                "class C", "{", "    [SuppressMessage(\"OpenVulScan\", \"V3080\")]", "    void M() { }",
+                "    [SuppressMessage(\"OpenVulScan\", \"V3080\")]", "    void N() { }", "}"));
+        temp.WriteFile(
+            "src/App/App.csproj",
+            Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "  <ItemGroup>", "    <Compile Remove=\"Legacy/**\" />", "  </ItemGroup>", "</Project>"));
+        await temp.GitAsync("add", "-A");
+
+        var input = await BuildStagedAsync(temp);
+
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 3),
+                (PolicyViolationKind.SuppressionAdded, "src/C.cs", 3),
+                (PolicyViolationKind.SuppressionAdded, "src/C.cs", 5)),
+            Summary(PolicyChecker.Check(input)));
+        Assert.All(input.Files, f => Assert.Contains(3, f.AddedLines));
+    }
+
+    [Fact]
+    public async Task Utf16ChangeCountsAsAdded()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        var utf16 = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
+        temp.WriteFile("src/E.cs", Lines("class E { }"));
+        await File.WriteAllTextAsync(
+            Path.Combine(temp.Root, "src", "G.cs"), Lines("// ovs:disable-block V3080", "class G { }"), utf16, s_ct);
+        await temp.CommitAllAsync("init");
+
+        // A modified UTF-16 file, and a UTF-8 file re-encoded as UTF-16: git's byte-level lines are not trusted.
+        await File.WriteAllTextAsync(
+            Path.Combine(temp.Root, "src", "G.cs"), Lines("// ovs:disable-block V3080", "class G { }", "class H { }"), utf16, s_ct);
+        await File.WriteAllTextAsync(Path.Combine(temp.Root, "src", "E.cs"), Lines("class E { }", "class F { }"), utf16, s_ct);
+        await temp.GitAsync("add", "-A");
+
+        var input = await BuildStagedAsync(temp);
+
+        Assert.Equal(["src/E.cs", "src/G.cs"], input.Files.Select(f => f.Change.Path));
+        Assert.All(input.Files, f => Assert.Null(f.OldText));
+        Assert.Equal([1, 2, 3], input.Files[1].AddedLines.Order());
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/G.cs", 1)),
+            Summary(PolicyChecker.Check(input)));
+    }
+
+    [Fact]
+    public async Task LoneCarriageReturnCountsAsAdded()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("src/C.cs", "// ovs:disable-next-line V3080\rclass C { }\nclass D { }\n");
+        await temp.CommitAllAsync("init");
+        temp.WriteFile("src/C.cs", "// ovs:disable-next-line V3080\rclass C { }\nclass D { int x; }\n");
+        await temp.GitAsync("add", "-A");
+
+        var input = await BuildStagedAsync(temp);
+
+        var file = Assert.Single(input.Files);
+        Assert.Null(file.OldText);
+        Assert.Equal([1, 2], file.AddedLines.Order());
+        Assert.Equal(
+            Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 1)),
+            Summary(PolicyChecker.Check(input)));
+    }
+
+    [Fact]
+    public async Task GitlinksAreViolations()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("src/A.cs", "class A { }\n");
+        await temp.CommitAllAsync("init");
+        var head = (await temp.GitAsync("rev-parse", "HEAD")).TrimEnd('\n');
+        await temp.GitAsync("update-index", "--add", "--cacheinfo", "160000," + head + ",lib/sub");
+
+        var staged = await BuildStagedAsync(temp);
+
+        Assert.Equal(["lib/sub"], staged.GitlinkPaths);
+        Assert.Empty(staged.SymlinkPaths);
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "lib/sub", null)),
+            Summary(PolicyChecker.Check(staged)));
+
+        await temp.GitAsync("commit", "-q", "-m", "submodule");
+        var range = await PolicyInputBuilder.BuildRangeAsync(await OpenAsync(temp), "HEAD~1", "HEAD", Baseline, [], s_ct);
+        Assert.Equal(["lib/sub"], range.GitlinkPaths);
     }
 
     [Fact]

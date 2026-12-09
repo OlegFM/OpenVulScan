@@ -9,6 +9,8 @@ internal static class PolicyInputBuilder
 {
     private static readonly IReadOnlySet<int> s_noLines = new HashSet<int>();
 
+    private static readonly IReadOnlyDictionary<string, string> s_noLinks = new Dictionary<string, string>(StringComparer.Ordinal);
+
     /// <summary>The index against HEAD; other parents from <c>MERGE_HEAD</c>, <c>CHERRY_PICK_HEAD</c>, <c>REVERT_HEAD^</c>.</summary>
     public static async Task<PolicyInput> BuildStagedAsync(
         GitRepository repo, string baselinePath, IReadOnlyList<string> exclude, CancellationToken ct)
@@ -18,13 +20,11 @@ internal static class PolicyInputBuilder
         ArgumentNullException.ThrowIfNull(exclude);
 
         var allChanges = await repo.GetStagedChangesAsync(ct).ConfigureAwait(false);
-        var symlinks = allChanges.Count == 0
-            ? []
-            : SymlinkPaths(allChanges, await repo.GetIndexSymlinkPathsAsync(ct).ConfigureAwait(false));
+        var links = allChanges.Count == 0 ? s_noLinks : await repo.GetIndexLinkModesAsync(ct).ConfigureAwait(false);
         var changes = Select(allChanges, baselinePath, exclude);
         if (changes.Count == 0)
         {
-            return new PolicyInput([], baselinePath, new HashSet<string>(StringComparer.Ordinal)) { SymlinkPaths = symlinks };
+            return WithLinks(new PolicyInput([], baselinePath, new HashSet<string>(StringComparer.Ordinal)), allChanges, links);
         }
 
         var lineChanges = ByPath(await repo.GetStagedLineChangesAsync(ct).ConfigureAwait(false));
@@ -33,21 +33,21 @@ internal static class PolicyInputBuilder
         foreach (var change in changes)
         {
             ct.ThrowIfCancellationRequested();
-            var oldText = change.Status == 'A'
+            var oldBlob = change.Status == 'A'
                 ? null
-                : await repo.ReadCommitFileAsync("HEAD", change.OldPath ?? change.Path, ct).ConfigureAwait(false);
-            var newText = change.Status == 'D' ? null : await repo.ReadIndexFileAsync(change.Path, ct).ConfigureAwait(false);
+                : await repo.ReadCommitBlobAsync("HEAD", change.OldPath ?? change.Path, ct).ConfigureAwait(false);
+            var newBlob = change.Status == 'D' ? null : await repo.ReadIndexBlobAsync(change.Path, ct).ConfigureAwait(false);
             var others = new List<string?>(otherRevs.Count);
             foreach (var rev in otherRevs)
             {
                 others.Add(await repo.ReadCommitFileAsync(rev, change.Path, ct).ConfigureAwait(false));
             }
 
-            files.Add(CreateInput(change, oldText, newText, lineChanges, others, baselinePath, exclude));
+            files.Add(CreateInput(change, oldBlob, newBlob, lineChanges, others, baselinePath, exclude));
         }
 
         var indexPaths = await repo.GetIndexPathsAsync(ct).ConfigureAwait(false);
-        return new PolicyInput(files, baselinePath, indexPaths.ToHashSet(StringComparer.Ordinal)) { SymlinkPaths = symlinks };
+        return WithLinks(new PolicyInput(files, baselinePath, indexPaths.ToHashSet(StringComparer.Ordinal)), allChanges, links);
     }
 
     /// <summary><paramref name="to"/> against <paramref name="from"/>; no other parents.</summary>
@@ -64,13 +64,11 @@ internal static class PolicyInputBuilder
         ArgumentNullException.ThrowIfNull(exclude);
 
         var allChanges = await repo.GetRangeChangesAsync(from, to, ct).ConfigureAwait(false);
-        var symlinks = allChanges.Count == 0
-            ? []
-            : SymlinkPaths(allChanges, await repo.GetTreeSymlinkPathsAsync(to, ct).ConfigureAwait(false));
+        var links = allChanges.Count == 0 ? s_noLinks : await repo.GetTreeLinkModesAsync(to, ct).ConfigureAwait(false);
         var changes = Select(allChanges, baselinePath, exclude);
         if (changes.Count == 0)
         {
-            return new PolicyInput([], baselinePath, new HashSet<string>(StringComparer.Ordinal)) { SymlinkPaths = symlinks };
+            return WithLinks(new PolicyInput([], baselinePath, new HashSet<string>(StringComparer.Ordinal)), allChanges, links);
         }
 
         var lineChanges = ByPath(await repo.GetRangeLineChangesAsync(from, to, ct).ConfigureAwait(false));
@@ -78,23 +76,30 @@ internal static class PolicyInputBuilder
         foreach (var change in changes)
         {
             ct.ThrowIfCancellationRequested();
-            var oldText = change.Status == 'A'
+            var oldBlob = change.Status == 'A'
                 ? null
-                : await repo.ReadCommitFileAsync(from, change.OldPath ?? change.Path, ct).ConfigureAwait(false);
-            var newText = change.Status == 'D' ? null : await repo.ReadCommitFileAsync(to, change.Path, ct).ConfigureAwait(false);
-            files.Add(CreateInput(change, oldText, newText, lineChanges, [], baselinePath, exclude));
+                : await repo.ReadCommitBlobAsync(from, change.OldPath ?? change.Path, ct).ConfigureAwait(false);
+            var newBlob = change.Status == 'D' ? null : await repo.ReadCommitBlobAsync(to, change.Path, ct).ConfigureAwait(false);
+            files.Add(CreateInput(change, oldBlob, newBlob, lineChanges, [], baselinePath, exclude));
         }
 
         var treePaths = await repo.GetTreePathsAsync(to, ct).ConfigureAwait(false);
-        return new PolicyInput(files, baselinePath, treePaths.ToHashSet(StringComparer.Ordinal)) { SymlinkPaths = symlinks };
+        return WithLinks(new PolicyInput(files, baselinePath, treePaths.ToHashSet(StringComparer.Ordinal)), allChanges, links);
     }
 
     /// <summary>
-    /// Ruling R32(b): every change that leaves a symbolic link at its path, whatever the file kind or exclude globs
-    /// (a link named <c>src/Legacy</c> can bring a whole directory into the default Compile glob).
+    /// Rulings R32(b), R38: every change that leaves a symbolic link or a gitlink at its path, whatever the file kind
+    /// or exclude globs (a link named <c>src/Legacy</c> can bring a whole directory into the default Compile glob).
     /// </summary>
-    private static List<string> SymlinkPaths(IReadOnlyList<GitChange> changes, IReadOnlySet<string> symlinks) =>
-        changes.Where(c => c.Status != 'D' && symlinks.Contains(c.Path)).Select(c => c.Path).ToList();
+    private static PolicyInput WithLinks(
+        PolicyInput input, IReadOnlyList<GitChange> changes, IReadOnlyDictionary<string, string> linkModes) => input with
+    {
+        SymlinkPaths = LinkPaths(changes, linkModes, NameStatusParser.SymlinkMode),
+        GitlinkPaths = LinkPaths(changes, linkModes, NameStatusParser.GitlinkMode),
+    };
+
+    private static List<string> LinkPaths(IReadOnlyList<GitChange> changes, IReadOnlyDictionary<string, string> linkModes, string mode) =>
+        changes.Where(c => c.Status != 'D' && linkModes.TryGetValue(c.Path, out var m) && m == mode).Select(c => c.Path).ToList();
 
     private static List<GitChange> Select(IReadOnlyList<GitChange> changes, string baselinePath, IReadOnlyList<string> exclude) =>
         changes
@@ -118,13 +123,16 @@ internal static class PolicyInputBuilder
 
     private static PolicyFileInput CreateInput(
         GitChange change,
-        string? oldText,
-        string? newText,
+        GitBlobText? oldBlob,
+        GitBlobText? newBlob,
         Dictionary<string, GitFileLineChanges> lineChanges,
         IReadOnlyList<string?> others,
         string baselinePath,
         IReadOnlyList<string> exclude)
     {
+        var oldText = oldBlob?.Text;
+        var newText = newBlob?.Text;
+
         // Ruling R22: a rename out of an excluded path or from another kind of file carries its content in
         // without "added" lines (e.g. notes.txt holding "// ovs:disable-block" renamed to Foo.cs), so it counts as
         // a new file. An added file counts every line whatever the diff paired it with.
@@ -136,19 +144,31 @@ internal static class PolicyInputBuilder
             return AsAdded(change, newText, others);
         }
 
-        if (!lineChanges.TryGetValue(change.Path, out var lines))
+        // Null without a hunk: a pure rename, a mode change, or a whitespace-only change (refined below).
+        var lines = lineChanges.GetValueOrDefault(change.Path);
+        if (newText is null)
         {
-            // No hunk: a pure rename or a mode change.
-            return new PolicyFileInput(change, oldText, newText, s_noLines, s_noLines, others);
+            // A deletion: nothing is added.
+            return new PolicyFileInput(change, oldText, null, s_noLines, lines?.RemovedLines ?? s_noLines, others);
         }
 
-        if (!string.Equals(lines.OldPath, change.OldPath, StringComparison.Ordinal))
+        if (oldText is null || oldBlob!.WideEncoding || newBlob!.WideEncoding)
+        {
+            // Ruling R37: git numbers the lines of UTF-16/32 bytes (or treats them as binary), not of the text.
+            return AsAdded(change, newText, others);
+        }
+
+        if (lines is not null && !string.Equals(lines.OldPath, change.OldPath, StringComparison.Ordinal))
         {
             // The two diffs paired renames differently; never trust line sets of another pairing.
             return AsAdded(change, newText, others);
         }
 
-        return new PolicyFileInput(change, oldText, newText, lines.AddedLines, lines.RemovedLines, others);
+        // Rulings R36, R43: whitespace edits inside a line become changes; untrustworthy line sets make the file new.
+        var refined = LineChangeRefiner.Refine(oldText, newText, lines?.AddedLines ?? s_noLines, lines?.RemovedLines ?? s_noLines);
+        return refined is { } sets
+            ? new PolicyFileInput(change, oldText, newText, sets.Added, sets.Removed, others)
+            : AsAdded(change, newText, others);
     }
 
     private static PolicyFileInput AsAdded(GitChange change, string? newText, IReadOnlyList<string?> others)

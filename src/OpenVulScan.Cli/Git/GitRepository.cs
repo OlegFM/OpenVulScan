@@ -90,21 +90,32 @@ internal sealed class GitRepository
             .ConfigureAwait(false));
     }
 
-    /// <summary>Index paths whose mode is 120000, a symbolic link (<c>ls-files -s -z</c>; stages 1-3 included).</summary>
-    public async Task<IReadOnlySet<string>> GetIndexSymlinkPathsAsync(CancellationToken ct) =>
-        NameStatusParser.ParseSymlinkPaths(
+    /// <summary>
+    /// Index paths whose mode is 120000 (symbolic link) or 160000 (gitlink), with that mode (<c>ls-files -s -z</c>;
+    /// stages 1-3 included).
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, string>> GetIndexLinkModesAsync(CancellationToken ct) =>
+        NameStatusParser.ParseLinkModes(
             await RunCheckedAsync(["ls-files", "-s", "-z"], ct).ConfigureAwait(false), indexFormat: true);
 
-    /// <summary>Paths of <paramref name="rev"/>'s tree whose mode is 120000 (<c>ls-tree -r -z</c>).</summary>
-    public async Task<IReadOnlySet<string>> GetTreeSymlinkPathsAsync(string rev, CancellationToken ct)
+    /// <summary>Paths of <paramref name="rev"/>'s tree whose mode is 120000 or 160000, with that mode (<c>ls-tree -r -z</c>).</summary>
+    public async Task<IReadOnlyDictionary<string, string>> GetTreeLinkModesAsync(string rev, CancellationToken ct)
     {
         RequireRev(rev);
-        return NameStatusParser.ParseSymlinkPaths(
+        return NameStatusParser.ParseLinkModes(
             await RunCheckedAsync(["ls-tree", "-r", "-z", rev], ct).ConfigureAwait(false), indexFormat: false);
     }
 
     /// <summary>Staged text of <paramref name="path"/> (see <see cref="DecodeText"/>), or null when it is not in the index.</summary>
-    public Task<string?> ReadIndexFileAsync(string path, CancellationToken ct)
+    public async Task<string?> ReadIndexFileAsync(string path, CancellationToken ct) =>
+        (await ReadIndexBlobAsync(path, ct).ConfigureAwait(false))?.Text;
+
+    /// <summary>Text of <paramref name="path"/> at <paramref name="rev"/>, or null when the rev or the path is missing.</summary>
+    public async Task<string?> ReadCommitFileAsync(string rev, string path, CancellationToken ct) =>
+        (await ReadCommitBlobAsync(rev, path, ct).ConfigureAwait(false))?.Text;
+
+    /// <summary>As <see cref="ReadIndexFileAsync"/>, with whether the blob was UTF-16/32.</summary>
+    public Task<GitBlobText?> ReadIndexBlobAsync(string path, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
 
@@ -112,8 +123,8 @@ internal sealed class GitRepository
         return ReadBlobAsync(":0:" + path, ct);
     }
 
-    /// <summary>Text of <paramref name="path"/> at <paramref name="rev"/>, or null when the rev or the path is missing.</summary>
-    public Task<string?> ReadCommitFileAsync(string rev, string path, CancellationToken ct)
+    /// <summary>As <see cref="ReadCommitFileAsync"/>, with whether the blob was UTF-16/32.</summary>
+    public Task<GitBlobText?> ReadCommitBlobAsync(string rev, string path, CancellationToken ct)
     {
         RequireRev(rev);
         ArgumentException.ThrowIfNullOrEmpty(path);
@@ -196,7 +207,7 @@ internal sealed class GitRepository
         return oids;
     }
 
-    private async Task<string?> ReadBlobAsync(string objectName, CancellationToken ct)
+    private async Task<GitBlobText?> ReadBlobAsync(string objectName, CancellationToken ct)
     {
         string[] verify = ["rev-parse", "--verify", "--quiet", objectName];
         var result = await RunAsync(verify, ct).ConfigureAwait(false);
@@ -285,11 +296,11 @@ internal sealed class GitRepository
     /// Decodes blob bytes by their byte order mark (UTF-8, UTF-16 LE/BE, UTF-32 LE/BE, as Roslyn and MSBuild detect
     /// them; ruling R31) and drops it; without one, as lenient UTF-8.
     /// </summary>
-    private static string DecodeText(byte[] blob)
+    private static GitBlobText DecodeText(byte[] blob)
     {
         ReadOnlySpan<byte> text = blob;
         var (encoding, bomLength) = DetectEncoding(text);
-        return encoding.GetString(text[bomLength..]);
+        return new GitBlobText(encoding.GetString(text[bomLength..]), encoding is not UTF8Encoding);
     }
 
     // UTF-32 LE before UTF-16 LE: FF FE 00 00 starts both.

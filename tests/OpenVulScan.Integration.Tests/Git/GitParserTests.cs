@@ -309,18 +309,24 @@ public sealed class GitParserTests
     }
 
     [Fact]
-    public void SymlinkParserReadsModesStrictly()
+    public void LinkParserReadsModesStrictly()
     {
         const string blob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
         static byte[] Z(params string[] entries) => Encoding.UTF8.GetBytes(string.Concat(entries.Select(e => e + "\0")));
+        static List<string> Modes(IReadOnlyDictionary<string, string> modes) =>
+            modes.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => m.Key + "=" + m.Value).ToList();
 
         // ls-files -s -z: mode SP oid SP stage TAB path; ls-tree -r -z: mode SP type SP oid TAB path.
-        var index = Z($"100644 {blob} 0\tsrc/A.cs", $"120000 {blob} 0\tsrc/Legacy", $"120000 {blob} 2\tlink\twith tab");
+        var index = Z(
+            $"100644 {blob} 0\tsrc/A.cs", $"120000 {blob} 0\tsrc/Legacy", $"120000 {blob} 2\tlink\twith tab",
+            $"160000 {blob} 0\tlib/sub");
         var tree = Z($"100644 blob {blob}\tsrc/A.cs", $"120000 blob {blob}\tsrc/Legacy", $"160000 commit {blob}\tlib/sub");
 
-        Assert.Equal(["link\twith tab", "src/Legacy"], NameStatusParser.ParseSymlinkPaths(index, indexFormat: true).Order(StringComparer.Ordinal));
-        Assert.Equal(["src/Legacy"], NameStatusParser.ParseSymlinkPaths(tree, indexFormat: false));
-        Assert.Empty(NameStatusParser.ParseSymlinkPaths([], indexFormat: true));
+        Assert.Equal(
+            ["lib/sub=160000", "link\twith tab=120000", "src/Legacy=120000"],
+            Modes(NameStatusParser.ParseLinkModes(index, indexFormat: true)));
+        Assert.Equal(["lib/sub=160000", "src/Legacy=120000"], Modes(NameStatusParser.ParseLinkModes(tree, indexFormat: false)));
+        Assert.Empty(NameStatusParser.ParseLinkModes([], indexFormat: true));
 
         string[] badIndex =
         [
@@ -330,12 +336,12 @@ public sealed class GitParserTests
         ];
         foreach (var entry in badIndex)
         {
-            Assert.Throws<GitException>(() => NameStatusParser.ParseSymlinkPaths(Z(entry), indexFormat: true));
+            Assert.Throws<GitException>(() => NameStatusParser.ParseLinkModes(Z(entry), indexFormat: true));
         }
 
-        Assert.Throws<GitException>(() => NameStatusParser.ParseSymlinkPaths(Z($"120000 {blob} 0\tsrc/Legacy"), indexFormat: false));
-        Assert.Throws<GitException>(() => NameStatusParser.ParseSymlinkPaths(Z($"120000 link {blob}\tsrc/Legacy"), indexFormat: false));
+        Assert.Throws<GitException>(() => NameStatusParser.ParseLinkModes(Z($"120000 {blob} 0\tsrc/Legacy"), indexFormat: false));
+        Assert.Throws<GitException>(() => NameStatusParser.ParseLinkModes(Z($"120000 link {blob}\tsrc/Legacy"), indexFormat: false));
         Assert.Throws<GitException>(
-            () => NameStatusParser.ParseSymlinkPaths(Encoding.UTF8.GetBytes($"120000 blob {blob}\tsrc/Legacy"), indexFormat: false));
+            () => NameStatusParser.ParseLinkModes(Encoding.UTF8.GetBytes($"120000 blob {blob}\tsrc/Legacy"), indexFormat: false));
     }
 }

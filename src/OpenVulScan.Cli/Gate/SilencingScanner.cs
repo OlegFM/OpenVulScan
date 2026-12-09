@@ -19,11 +19,20 @@ internal enum SilencingKind
     CompileExclusion,
     SolutionProjectEntry,
 
-    /// <summary><c>&lt;Compile Include|Update&gt;</c> naming an item that is not a <c>.cs</c> file (ruling R32a).</summary>
+    /// <summary>
+    /// <c>&lt;Compile Include|Update&gt;</c> naming an item that is not a <c>.cs</c> file (ruling R32a), or a path that is
+    /// not known to stay inside the repository (ruling R42).
+    /// </summary>
     CompileItem,
 
-    /// <summary><c>&lt;Import Project&gt;</c> of a file the gate does not scan (ruling R32c).</summary>
+    /// <summary>
+    /// <c>&lt;Import Project&gt;</c> of a file the gate does not scan (ruling R32c), or of a path that is not known to
+    /// stay inside the repository (ruling R39).
+    /// </summary>
     ProjectImport,
+
+    /// <summary>An MSBuild SDK other than <c>Microsoft.NET.Sdk*</c>: a <c>Sdk</c> attribute or <c>&lt;Sdk Name&gt;</c> (ruling R39).</summary>
+    SdkReference,
 }
 
 /// <summary>
@@ -46,7 +55,19 @@ internal sealed record SilencingMarker(SilencingKind Kind, int Line, int EndLine
 /// </summary>
 internal static partial class SilencingScanner
 {
+    private const string TrustedSdkPrefix = "Microsoft.NET.Sdk";
+
     private static readonly CSharpParseOptions s_parseOptions = new(LanguageVersion.Preview);
+
+    // Ruling R40(b): what MSBuild's Debug configuration of a net10.0 project defines.
+    private static readonly CSharpParseOptions s_debugParseOptions = s_parseOptions.WithPreprocessorSymbols(
+        "DEBUG", "TRACE", "NET", "NET10_0", "NETCOREAPP", "NET5_0_OR_GREATER", "NET6_0_OR_GREATER", "NET7_0_OR_GREATER",
+        "NET8_0_OR_GREATER", "NET9_0_OR_GREATER", "NET10_0_OR_GREATER", "NETCOREAPP1_0_OR_GREATER", "NETCOREAPP1_1_OR_GREATER",
+        "NETCOREAPP2_0_OR_GREATER", "NETCOREAPP2_1_OR_GREATER", "NETCOREAPP2_2_OR_GREATER", "NETCOREAPP3_0_OR_GREATER",
+        "NETCOREAPP3_1_OR_GREATER");
+
+    // A path starting with one of these is anchored at the declaring file or the project, both in the repository.
+    private static readonly string[] s_anchorProperties = ["$(MSBuildThisFileDirectory)", "$(MSBuildProjectDirectory)"];
 
     // Properties that shape the SDK's default Compile glob (Microsoft.NET.Sdk.DefaultItems.props/.targets) or move
     // an output folder, whose contents the glob excludes, over the sources (rulings R20, R33).
@@ -71,7 +92,7 @@ internal static partial class SilencingScanner
         var markers = GateFileKinds.GetCategory(path) switch
         {
             GateFileCategory.CSharp => ScanCSharp(text, lines),
-            GateFileCategory.MsBuildXml => ScanMsBuild(text, lines),
+            GateFileCategory.MsBuildXml => ScanMsBuild(path, text, lines),
             GateFileCategory.Slnx => ScanSlnx(text, lines),
             GateFileCategory.Sln => ScanSln(text, lines),
             _ => [],
@@ -83,6 +104,10 @@ internal static partial class SilencingScanner
 
     /// <summary>Parses C# as the scanner does: preview language, no preprocessor symbols.</summary>
     public static SyntaxTree ParseCSharp(string text) => CSharpSyntaxTree.ParseText(text, s_parseOptions);
+
+    /// <summary>Parses C# with no symbols or, with <paramref name="debugSymbols"/>, with the Debug/net10.0 symbols.</summary>
+    public static SyntaxTree ParseCSharp(string text, bool debugSymbols) =>
+        CSharpSyntaxTree.ParseText(text, debugSymbols ? s_debugParseOptions : s_parseOptions);
 
     /// <summary>Git lines inside outermost <c>#if</c>…<c>#endif</c> regions of a C# text, directive lines included.</summary>
     public static IReadOnlySet<int> ConditionalLines(string text)
@@ -306,12 +331,12 @@ internal static partial class SilencingScanner
             || literal.Token.ValueText.Equals("OpenVulScan", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static List<SilencingMarker> ScanMsBuild(string text, GitLines lines)
+    private static List<SilencingMarker> ScanMsBuild(string path, string text, GitLines lines)
     {
         var document = TryParseXml(text);
         if (document is null)
         {
-            return ScanMsBuildFallback(text, lines);
+            return ScanMsBuildFallback(path, text, lines);
         }
 
         var markers = new List<SilencingMarker>();
@@ -329,15 +354,24 @@ internal static partial class SilencingScanner
 
             if (isCompile
                 && element.Attributes().Any(a => (IsAttribute(a, "Include") || IsAttribute(a, "Update"))
-                    && !AllItemsEndWith(a.Value, s_compileSuffixes)))
+                    && IsUnwatchedPath(path, a.Value, s_compileSuffixes)))
             {
                 markers.Add(ElementMarker(SilencingKind.CompileItem, element, lines));
             }
 
-            if (name.Equals("Import", StringComparison.OrdinalIgnoreCase)
-                && element.Attributes().Any(a => IsAttribute(a, "Project") && !AllItemsEndWith(a.Value, s_watchedImportSuffixes)))
+            var isImport = name.Equals("Import", StringComparison.OrdinalIgnoreCase);
+            if (isImport
+                && element.Attributes().Any(a => IsAttribute(a, "Project") && IsUnwatchedPath(path, a.Value, s_watchedImportSuffixes)))
             {
                 markers.Add(ElementMarker(SilencingKind.ProjectImport, element, lines));
+            }
+
+            var sdkAttribute = isImport || name.Equals("Project", StringComparison.OrdinalIgnoreCase) ? "Sdk"
+                : name.Equals("Sdk", StringComparison.OrdinalIgnoreCase) ? "Name"
+                : null;
+            if (sdkAttribute is not null && element.Attributes().Any(a => IsAttribute(a, sdkAttribute) && !IsTrustedSdk(a.Value)))
+            {
+                markers.Add(StartTagMarker(SilencingKind.SdkReference, element, lines));
             }
         }
 
@@ -345,7 +379,7 @@ internal static partial class SilencingScanner
     }
 
     /// <summary>MSBuild cannot load unparsable XML either; this only keeps the scan from going blind.</summary>
-    private static List<SilencingMarker> ScanMsBuildFallback(string text, GitLines lines)
+    private static List<SilencingMarker> ScanMsBuildFallback(string path, string text, GitLines lines)
     {
         var markers = new List<SilencingMarker>();
         foreach (Match match in CompileRemoveTag().Matches(text))
@@ -360,7 +394,7 @@ internal static partial class SilencingScanner
 
         foreach (Match match in CompileItemTag().Matches(text))
         {
-            if (!AllItemsEndWith(match.Groups["value"].Value, s_compileSuffixes))
+            if (IsUnwatchedPath(path, match.Groups["value"].Value, s_compileSuffixes))
             {
                 markers.Add(MatchMarker(SilencingKind.CompileItem, match, lines));
             }
@@ -368,14 +402,87 @@ internal static partial class SilencingScanner
 
         foreach (Match match in ImportTag().Matches(text))
         {
-            if (!AllItemsEndWith(match.Groups["value"].Value, s_watchedImportSuffixes))
+            if (IsUnwatchedPath(path, match.Groups["value"].Value, s_watchedImportSuffixes))
             {
                 markers.Add(MatchMarker(SilencingKind.ProjectImport, match, lines));
             }
         }
 
+        foreach (Match match in SdkAttributeTag().Matches(text).Concat(SdkElementTag().Matches(text)))
+        {
+            if (!IsTrustedSdk(match.Groups["value"].Value))
+            {
+                markers.Add(MatchMarker(SilencingKind.SdkReference, match, lines));
+            }
+        }
+
         return markers;
     }
+
+    /// <summary>
+    /// Some <c>;</c>-separated item of <paramref name="value"/> does not end with one of the suffixes (ruling R32c), or
+    /// may resolve outside the repository relative to the declaring file <paramref name="filePath"/> (rulings R39, R42).
+    /// </summary>
+    private static bool IsUnwatchedPath(string filePath, string value, string[] suffixes) =>
+        !AllItemsEndWith(value, suffixes)
+        || value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(item => MayLeaveRepository(filePath, item));
+
+    /// <summary>
+    /// Whether an MSBuild path may resolve outside the repository: after MSBuild unescaping (<c>%2e</c>), it expands
+    /// a property, item or metadata other than a leading <c>$(MSBuildThisFileDirectory)</c> or
+    /// <c>$(MSBuildProjectDirectory)</c>, is rooted, or climbs above the root from the declaring file's directory.
+    /// A <c>**</c> segment counts as no directory (it may match none).
+    /// </summary>
+    private static bool MayLeaveRepository(string filePath, string item)
+    {
+        var path = MsBuildEscape().Replace(item, m => ((char)Convert.ToInt32(m.Groups["hex"].Value, 16)).ToString());
+        if (s_anchorProperties.FirstOrDefault(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase)) is { } anchor)
+        {
+            path = path[anchor.Length..].TrimStart('/', '\\');
+        }
+
+        if (path.Contains("$(", StringComparison.Ordinal)
+            || path.Contains("@(", StringComparison.Ordinal)
+            || path.Contains("%(", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        path = path.Replace('\\', '/');
+        if (path.StartsWith('/') || (path.Length >= 2 && path[1] == ':'))
+        {
+            return true;
+        }
+
+        var depth = filePath.Replace('\\', '/').Count(c => c == '/');
+        foreach (var segment in path.Split('/'))
+        {
+            var bare = segment.Trim();
+            if (bare.Length > 0 && bare.All(c => c is '.' or ' '))
+            {
+                // Windows drops trailing dots and spaces: "..." and ".. " climb like "..".
+                if (bare.Count(c => c == '.') >= 2 && --depth < 0)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (bare.Length > 0 && !bare.Contains("**", StringComparison.Ordinal))
+            {
+                depth++;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Every <c>;</c>-separated SDK name starts with <c>Microsoft.NET.Sdk</c> (any case; ruling R39).</summary>
+    private static bool IsTrustedSdk(string value) =>
+        value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .All(sdk => sdk.StartsWith(TrustedSdkPrefix, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsAttribute(XAttribute attribute, string name) =>
         attribute.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase);
@@ -484,6 +591,22 @@ internal static partial class SilencingScanner
         return (line, Math.Max(line, lines.Count));
     }
 
+    /// <summary>
+    /// The start tag only, to the line where the element's first child starts (a <c>&lt;Project Sdk&gt;</c> marker must
+    /// not cover the whole project); a leaf element as <see cref="ElementMarker"/>.
+    /// </summary>
+    private static SilencingMarker StartTagMarker(SilencingKind kind, XElement element, GitLines lines)
+    {
+        if (element.FirstNode is not { } first || !((IXmlLineInfo)first).HasLineInfo())
+        {
+            return ElementMarker(kind, element, lines);
+        }
+
+        var line = ((IXmlLineInfo)element).LineNumber;
+        var endLine = Math.Max(line, ((IXmlLineInfo)first).LineNumber);
+        return new SilencingMarker(kind, line, endLine, lines.Collapsed(line, endLine), string.Empty);
+    }
+
     private static SilencingMarker LineMarker(SilencingKind kind, int line, GitLines lines) =>
         new(kind, line, line, lines.Collapsed(line, line), string.Empty);
 
@@ -526,6 +649,19 @@ internal static partial class SilencingScanner
         @"<(?:[\w.-]+:)?Import\b[^>]*?\bProject\s*=\s*(?:""(?<value>[^""]*)""|'(?<value>[^']*)')",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ImportTag();
+
+    [GeneratedRegex(
+        @"<(?:[\w.-]+:)?(?:Project|Import)\b[^>]*?\sSdk\s*=\s*(?:""(?<value>[^""]*)""|'(?<value>[^']*)')",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SdkAttributeTag();
+
+    [GeneratedRegex(
+        @"<(?:[\w.-]+:)?Sdk\b[^>]*?\sName\s*=\s*(?:""(?<value>[^""]*)""|'(?<value>[^']*)')",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SdkElementTag();
+
+    [GeneratedRegex("%(?<hex>[0-9A-Fa-f]{2})", RegexOptions.CultureInvariant)]
+    private static partial Regex MsBuildEscape();
 
     [GeneratedRegex(@"<(?:[\w.-]+:)?Project\b[^>]*?\bPath\s*=\s*[""'](?<path>[^""']*)[""']", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SlnxProjectTag();

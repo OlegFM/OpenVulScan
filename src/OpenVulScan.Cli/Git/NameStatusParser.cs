@@ -7,6 +7,10 @@ internal static class NameStatusParser
 {
     private const string KnownStatuses = "ACDMRTU";
 
+    public const string SymlinkMode = "120000";
+
+    public const string GitlinkMode = "160000";
+
     private static readonly UTF8Encoding s_strictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>
@@ -84,13 +88,14 @@ internal static class NameStatusParser
     }
 
     /// <summary>
-    /// Paths whose mode is 120000 (a symbolic link) in <c>ls-files -s -z</c> output (<paramref name="indexFormat"/>:
-    /// <c>mode SP oid SP stage TAB path</c>) or <c>ls-tree -r -z</c> output (<c>mode SP type SP oid TAB path</c>).
-    /// Any entry of another shape throws <see cref="GitException"/>.
+    /// Paths whose mode is 120000 (a symbolic link) or 160000 (a gitlink), mapped to that mode, in
+    /// <c>ls-files -s -z</c> output (<paramref name="indexFormat"/>: <c>mode SP oid SP stage TAB path</c>) or
+    /// <c>ls-tree -r -z</c> output (<c>mode SP type SP oid TAB path</c>). Any entry of another shape throws
+    /// <see cref="GitException"/>.
     /// </summary>
-    public static IReadOnlySet<string> ParseSymlinkPaths(byte[] zOutput, bool indexFormat)
+    public static IReadOnlyDictionary<string, string> ParseLinkModes(byte[] zOutput, bool indexFormat)
     {
-        var paths = new HashSet<string>(StringComparer.Ordinal);
+        var modes = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var entry in SplitZ(zOutput))
         {
             var tab = entry.IndexOf('\t', StringComparison.Ordinal);
@@ -107,13 +112,13 @@ internal static class NameStatusParser
                 throw new GitException(indexFormat ? "Unexpected git ls-files -s entry." : "Unexpected git ls-tree entry.");
             }
 
-            if (fields[0] == "120000")
+            if (fields[0] is SymlinkMode or GitlinkMode)
             {
-                paths.Add(entry[(tab + 1)..]);
+                modes[entry[(tab + 1)..]] = fields[0];
             }
         }
 
-        return paths;
+        return modes;
     }
 
     internal static string DecodeStrict(ReadOnlySpan<byte> bytes)

@@ -477,7 +477,7 @@ public sealed class SilencingScannerTests
         var text = Lines(
             "<Project>",
             "  <Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" />",
-            "  <Import Project=\"..\\common.TARGETS\" />",
+            "  <Import Project=\"eng\\common.TARGETS\" />",
             "  <Import Project=\"Shared.projitems\" Label=\"Shared\" />",
             "  <Import Project=\"App.csproj.user;Other.csproj\" />",
             "  <Import Project=\"build/settings.xml\" />",
@@ -490,6 +490,88 @@ public sealed class SilencingScannerTests
         Assert.Equal(expected, Spans(SilencingScanner.Scan("Directory.Build.props", text)));
         var unparsable = text.Replace("</Project>", string.Empty, StringComparison.Ordinal);
         Assert.Equal(expected, Spans(SilencingScanner.Scan("Directory.Build.props", unparsable)));
+    }
+
+    [Fact]
+    public void ImportPathEscapingTheRepositoryIsMarker()
+    {
+        // Relative to src/App/: two levels up is the repository root.
+        var text = Lines(
+            "<Project>",
+            "  <Import Project=\"$(MSBuildThisFileDirectory)..\\..\\eng\\common.props\" />",
+            "  <Import Project=\"$(MSBuildThisFileDirectory)..\\..\\..\\outside.props\" />",
+            "  <Import Project=\"..\\..\\..\\outside.targets\" />",
+            "  <Import Project=\"C:\\tools\\x.props\" />",
+            "  <Import Project=\"/opt/x.props\" />",
+            "  <Import Project=\"$(UserProfile)\\x.props\" />",
+            "  <Import Project=\"$(MSBuildProjectDirectory)\\$(Flavor).props\" />",
+            "  <Import Project=\"$(msbuildprojectdirectory)\\shared.props\" />",
+            "  <Import Project=\"eng/%2e%2e/%2e%2e/%2e%2e/%2e%2e/x.props\" />",
+            "</Project>");
+        var expected = Expect(
+            (SilencingKind.ProjectImport, 3, 3), (SilencingKind.ProjectImport, 4, 4), (SilencingKind.ProjectImport, 5, 5),
+            (SilencingKind.ProjectImport, 6, 6), (SilencingKind.ProjectImport, 7, 7), (SilencingKind.ProjectImport, 8, 8),
+            (SilencingKind.ProjectImport, 10, 10));
+
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("src/App/App.csproj", text)));
+        var unparsable = text.Replace("</Project>", string.Empty, StringComparison.Ordinal);
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("src/App/App.csproj", unparsable)));
+    }
+
+    [Fact]
+    public void CompileItemPathEscapingTheRepositoryIsMarker()
+    {
+        // Relative to src/: one level up is the repository root.
+        var text = Lines(
+            "<Project>",
+            "  <ItemGroup>",
+            "    <Compile Include=\"../../x/*.cs\" />",
+            "    <Compile Include=\"C:\\src\\*.cs\" />",
+            "    <Compile Include=\"$(Shared)\\*.cs\" />",
+            "    <Compile Include=\"$(MSBuildThisFileDirectory)Gen\\*.cs\" />",
+            "    <Compile Update=\"..\\Shared\\**\\*.cs\" />",
+            "    <Compile Include=\"**\\..\\..\\x.cs\" />",
+            "  </ItemGroup>",
+            "</Project>");
+        var expected = Expect(
+            (SilencingKind.CompileItem, 3, 3), (SilencingKind.CompileItem, 4, 4), (SilencingKind.CompileItem, 5, 5),
+            (SilencingKind.CompileItem, 8, 8));
+
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("src/App.csproj", text)));
+        var unparsable = text.Replace("</Project>", string.Empty, StringComparison.Ordinal);
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("src/App.csproj", unparsable)));
+    }
+
+    [Fact]
+    public void SdkOtherThanMicrosoftNetSdkIsMarker()
+    {
+        var text = Lines(
+            "<Project Sdk=\"MSBuild.Sdk.Extras/3.0.44\">",
+            "  <Import Project=\"Sdk.props\" Sdk=\"Evil.Sdk\" />",
+            "  <Sdk Name=\"Evil.Other\" Version=\"1.0.0\" />",
+            "  <Sdk Name=\"Microsoft.NET.Sdk.Razor\" />",
+            "  <Import Project=\"Sdk.targets\" Sdk=\"Microsoft.NET.Sdk;Evil.Third\" />",
+            "</Project>");
+        var expected = Expect(
+            (SilencingKind.SdkReference, 1, 1), (SilencingKind.SdkReference, 2, 2), (SilencingKind.SdkReference, 3, 3),
+            (SilencingKind.SdkReference, 5, 5));
+
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("src/App/App.csproj", text)));
+        var unparsable = text.Replace("</Project>", string.Empty, StringComparison.Ordinal);
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("src/App/App.csproj", unparsable)));
+    }
+
+    [Fact]
+    public void MicrosoftNetSdkWebIsAllowed()
+    {
+        var text = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk.Web\">",
+            "  <Import Project=\"Sdk.targets\" Sdk=\"microsoft.net.sdk.web/10.0.100\" />",
+            "  <Sdk Name=\"Microsoft.NET.Sdk.Web\" />",
+            "</Project>");
+
+        Assert.Empty(SilencingScanner.Scan("src/App/App.csproj", text));
+        Assert.Empty(SilencingScanner.Scan("src/App/App.csproj", text.Replace("</Project>", string.Empty, StringComparison.Ordinal)));
     }
 
     [Fact]

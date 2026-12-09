@@ -45,7 +45,16 @@ internal static partial class ShellTokenizer
     // Where a shell takes its script from; Text is the command string.
     private readonly record struct ShellScript(ScriptSource Source, string? Text);
 
-    private static void ExpandNested(IReadOnlyList<string> command, List<IReadOnlyList<string>> commands, int depth)
+    private static void ExpandNested(IReadOnlyList<string> command, List<IReadOnlyList<string>> commands, int depth, bool readerChecks)
+    {
+        foreach (var line in NestedLines(command))
+        {
+            new Scanner(line, commands, depth) { ReaderChecks = readerChecks }.ScanCommands(untilCloseParen: false);
+        }
+    }
+
+    // The command lines a command runs from strings: eval's joined arguments, env -S, sh -c / pwsh -Command / cmd /c.
+    private static List<string> NestedLines(IReadOnlyList<string> command)
     {
         var nested = new List<string>();
         var program = WalkWrappers(command, alternates: null, nested);
@@ -54,28 +63,69 @@ internal static partial class ShellTokenizer
             nested.Add(script);
         }
 
-        foreach (var line in nested.Where(l => !string.IsNullOrWhiteSpace(l)))
-        {
-            new Scanner(line, commands, depth).ScanCommands(untilCloseParen: false);
-        }
+        nested.RemoveAll(string.IsNullOrWhiteSpace);
+        return nested;
     }
 
     // The receiver of a heredoc or herestring runs it: source / . / eval, or a shell that is not given a -c / -Command /
-    // cmd /c string (a script file operand counts too: matching more is the safe side).
-    private static bool IsScriptReader(string[] command)
+    // cmd /c string (a script file operand counts too: matching more is the safe side), also behind env -S, eval or
+    // sh -c ("env -S bash <<EOF").
+    private static bool IsScriptReader(string[] command, int depth) =>
+        ReaderCandidates(command, depth).Exists(c => IsDirectReader(c, stdinOnly: false));
+
+    private static bool IsStdinShell(string[] command, int depth) =>
+        ReaderCandidates(command, depth).Exists(c => IsDirectReader(c, stdinOnly: true));
+
+    // The command and, where it (or an alternate chain) runs command lines from strings, the commands of those lines,
+    // scanned once more without reader checks of their own: that list already holds every deeper level, and the main
+    // scan checks the same lines in full. Any of them may read the input (matching more is the safe side).
+    private static List<IReadOnlyList<string>> ReaderCandidates(string[] command, int depth)
     {
-        var program = FindProgram(command);
-        if (command.Take(program).Any(w => ProgramName(w).Equals("eval", StringComparison.OrdinalIgnoreCase)))
+        var candidates = new List<IReadOnlyList<string>> { command };
+        foreach (var start in AlternateStarts(command).Prepend(0))
+        {
+            foreach (var line in NestedLines(new ArraySegment<string>(command, start, command.Length - start)))
+            {
+                new Scanner(line, candidates, depth + 1) { ReaderChecks = false }.ScanCommands(untilCloseParen: false);
+            }
+        }
+
+        return candidates;
+    }
+
+    private static bool IsDirectReader(IReadOnlyList<string> command, bool stdinOnly)
+    {
+        var words = command as string[] ?? [.. command];
+        var chain = words.Take(FindProgram(words)).ToList();
+        if (IsXargsChain(chain))
+        {
+            return false;
+        }
+
+        if (!stdinOnly && chain.Exists(w => ProgramName(w).Equals("eval", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
-        return ProgramCandidates(command).Any(p => s_sourceCommands.Contains(ProgramName(command[p]))
-            || ReadShellInvocation(command, p).Source is ScriptSource.File or ScriptSource.Stdin);
+        return ProgramCandidates(words).Exists(p =>
+            (!stdinOnly && s_sourceCommands.Contains(ProgramName(words[p])))
+            || ReadShellInvocation(words, p).Source switch
+            {
+                ScriptSource.Stdin => true,
+                ScriptSource.File => !stdinOnly,
+                _ => false,
+            });
     }
 
-    private static bool IsStdinShell(string[] command) =>
-        ProgramCandidates(command).Any(p => ReadShellInvocation(command, p).Source == ScriptSource.Stdin);
+    // xargs runs its program with operands and stdin from /dev/null ("ls | xargs sh" reads no script), unless -a /
+    // --arg-file leaves stdin to the program.
+    private static bool IsXargsChain(List<string> chain)
+    {
+        var xargs = chain.FindIndex(w => ProgramName(w).Equals("xargs", StringComparison.OrdinalIgnoreCase));
+        return xargs >= 0 && !chain.Skip(xargs + 1).Any(w =>
+            w.StartsWith("--a", StringComparison.Ordinal)
+            || (w.Length > 1 && w[0] == '-' && w[1] != '-' && w.Contains('a', StringComparison.Ordinal)));
+    }
 
     // The program word and, where a wrapper option the tables do not know may have taken a value, the program of each
     // alternate chain (see AlternateStarts).
@@ -160,10 +210,14 @@ internal static partial class ShellTokenizer
         for (var i = start; i < command.Count; i++)
         {
             var word = command[i];
+            if (word == "-")
+            {
+                return new ShellScript(ScriptSource.Stdin, null); // "-Command -" / "-File -" as a positional
+            }
+
             if (PowerShellSwitch(word) is not { } name)
             {
                 return positionalIsCommand ? new ShellScript(ScriptSource.CommandString, JoinRest(command, i))
-                    : word == "-" ? new ShellScript(ScriptSource.Stdin, null)
                     : new ShellScript(ScriptSource.File, word);
             }
 

@@ -84,8 +84,21 @@ internal static class ShellCommandGuard
         "commit-tree", "update-ref", "fast-import", "filter-branch", "filter-repo",
     };
 
+    // PowerShell cmdlets (and aliases) that write their path parameters; their other parameters are data.
+    private static readonly HashSet<string> s_powerShellWriters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "remove-item", "ri", "del", "erase", "rd", "rename-item", "rni", "ren", "set-content", "sc", "add-content", "ac",
+        "clear-content", "clc", "out-file", "new-item", "ni",
+    };
+
+    // The guard runs before every agent command: past this much wall time it denies.
+    private static readonly TimeSpan s_budget = TimeSpan.FromSeconds(2);
+
     /// <summary>The deny decision, or null to allow. Fails closed: a command the guard cannot check is denied.</summary>
-    public static GuardDecision? Evaluate(string commandLine, GuardContext context)
+    public static GuardDecision? Evaluate(string commandLine, GuardContext context) => Evaluate(commandLine, context, s_budget);
+
+    /// <summary>As <see cref="Evaluate(string, GuardContext)"/>, denying once <paramref name="budget"/> of wall time is spent.</summary>
+    internal static GuardDecision? Evaluate(string commandLine, GuardContext context, TimeSpan budget)
     {
         ArgumentNullException.ThrowIfNull(commandLine);
         ArgumentNullException.ThrowIfNull(context);
@@ -96,6 +109,7 @@ internal static class ShellCommandGuard
             return s_uncheckable;
         }
 
+        var previous = GuardDeadline.Start(budget);
         try
         {
             return EvaluateCommands(ShellTokenizer.SplitCommands(commandLine), context);
@@ -110,6 +124,10 @@ internal static class ShellCommandGuard
             return s_uncheckable;
         }
 #pragma warning restore CA1031
+        finally
+        {
+            GuardDeadline.Restore(previous);
+        }
     }
 
     private static GuardDecision? EvaluateCommands(IReadOnlyList<IReadOnlyList<string>> commands, GuardContext context)
@@ -117,6 +135,7 @@ internal static class ShellCommandGuard
         var cwd = context.Cwd;
         foreach (var command in commands)
         {
+            GuardDeadline.Check();
             var decision = EvaluateCommand(command, ref cwd, context);
             if (decision is not null)
             {
@@ -155,15 +174,8 @@ internal static class ShellCommandGuard
             }
         }
 
-        // Brace expansion makes more words ("cp {../tpl/global.json,.}"). A word past the cap stays as it is; where it
-        // may be a path, GuardedPaths fails closed on it.
-        var expanded = new List<string>(words.Count);
-        foreach (var word in words)
-        {
-            expanded.AddRange(ShellBraces.Expand(word) ?? [word]);
-        }
-
-        words = expanded;
+        // The words are brace-expanded already (the scanner does it, for unquoted braces only). A word past the cap stays
+        // as typed; where it may be a path, GuardedPaths fails closed on it.
         var program = ShellTokenizer.FindProgram(words);
         for (var i = 0; i < program; i++)
         {
@@ -254,6 +266,15 @@ internal static class ShellCommandGuard
 
     private static GuardDecision? EvaluateOvs(string name, List<string> args)
     {
+        // "baseline {create,a1,...}" past the brace cap: the subcommand cannot be read.
+        for (var i = 0; i + 1 < args.Count; i++)
+        {
+            if (args[i] is "hook" or "baseline" or "tool" && args[i + 1].Contains('{', StringComparison.Ordinal))
+            {
+                throw new ShellUncheckableException("the guard could not check a gate subcommand built by brace expansion");
+            }
+        }
+
         if (HasSequence(args, "hook", "uninstall")
             || HasSequence(args, "baseline", "create")
             || HasSequence(args, "baseline", "update"))
@@ -300,11 +321,15 @@ internal static class ShellCommandGuard
             return ShellWriteTargets.CopyMoveWrites(name, args, cwd, context) ? s_protectedWrite : null;
         }
 
-        var positional = args.Where(a => !a.StartsWith('-')).ToList();
         IEnumerable<string> written;
-        if (s_writeAll.Contains(name))
+        if (s_powerShellWriters.Contains(name))
         {
-            written = positional;
+            written = ShellWriteTargets.PowerShellWritten(name, args);
+        }
+        else if (s_writeAll.Contains(name))
+        {
+            // rm is Remove-Item in Windows PowerShell: "rm -Path:global.json" names a path too.
+            written = args.Select(a => a.StartsWith('-') ? ShellWriteTargets.PowerShellColonValue(a) : a).OfType<string>();
         }
         else if (ShellWriteTargets.IsInPlaceEditor(name, args))
         {
@@ -351,6 +376,12 @@ internal static class ShellCommandGuard
         }
 
         var subcommand = args[i];
+        if (subcommand.Contains('{', StringComparison.Ordinal))
+        {
+            // "git {commit,a1,...} -n" past the brace cap: no git subcommand has a brace.
+            throw new ShellUncheckableException("the guard could not check a git subcommand built by brace expansion");
+        }
+
         var rest = args.Skip(i + 1).ToList();
         return subcommand switch
         {

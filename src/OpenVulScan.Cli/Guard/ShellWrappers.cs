@@ -15,6 +15,16 @@ internal static partial class ShellTokenizer
         "command", "exec", "time", "nohup", "sudo", "builtin", "xargs", "nice", "timeout", "stdbuf",
     };
 
+    // Reserved words in front of a command ("if git ...", "do rm ...", "! git ..."): skipped like wrappers. A "{" or "}"
+    // word only gets here when quoted (unquoted ones separate commands); skipping it too matches more.
+    private static readonly HashSet<string> s_keywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "esac", "coproc", "!", "{", "}", "(", ")",
+    };
+
+    // Heads that hold no command: "for x in ...", "case x in", "select x in ...", "function name".
+    private static readonly HashSet<string> s_headKeywords = new(StringComparer.OrdinalIgnoreCase) { "for", "case", "select", "function" };
+
     // Short options of a wrapper: letters that take a value (the rest of the cluster, or the next word when last) and
     // letters that do not. Anything else is unknown.
     private sealed record WrapperOptions(string ValueLetters, string FlagLetters);
@@ -78,9 +88,13 @@ internal static partial class ShellTokenizer
         while (i < words.Count)
         {
             var name = ProgramName(words[i]);
-            if (IsAssignment(words[i]))
+            if (IsAssignment(words[i]) || s_keywords.Contains(words[i]))
             {
                 i++;
+            }
+            else if (s_headKeywords.Contains(words[i]))
+            {
+                return words.Count;
             }
             else if (name.Equals("env", StringComparison.OrdinalIgnoreCase))
             {
@@ -204,6 +218,13 @@ internal static partial class ShellTokenizer
                 : ReadEnvCluster(option, words, ref i);
             if (split is not null)
             {
+                // GNU env decodes escapes ("\_" is a space), expands ${VAR} and drops "#" comments in the string; the
+                // scan below would read it differently.
+                if (split.AsSpan().IndexOfAny('\\', '$', '#') >= 0)
+                {
+                    throw new ShellUncheckableException("the guard cannot check an env -S string with escapes, variables or comments");
+                }
+
                 nested?.Add("env " + split + string.Concat(words.Skip(i).Select(w => " " + QuoteWord(w))));
                 return words.Count;
             }

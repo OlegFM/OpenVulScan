@@ -8,9 +8,10 @@ namespace OpenVulScan;
 /// deliberately small scanner, not a shell: quotes (also <c>$'...'</c> with its escapes decoded), a few backslash
 /// escapes, command separators, redirections (<c>&gt; &gt;&gt; &gt;| &amp;&gt; &gt;&amp;file</c>), heredocs (bodies are
 /// data unless a shell reads them), command substitution (<c>$(...)</c> and backticks become commands of their own), and
-/// the command lines run from strings (ShellNestedScripts.cs) or by wrappers (ShellWrappers.cs).
-/// <c>x | xargs y</c> also yields <c>y</c> with the words of <c>x</c>. A quoted <c>&gt;</c> word is indistinguishable
-/// from a redirection (a harmless over-approximation).
+/// the command lines run from strings (ShellNestedScripts.cs) or by wrappers (ShellWrappers.cs). Unquoted braces expand
+/// as in bash (ShellBraces.cs); a standalone <c>{</c> or <c>}</c> separates commands (bash groups, PowerShell script
+/// blocks). <c>x | xargs y</c> also yields <c>y</c> with the words of <c>x</c>. A quoted <c>&gt;</c> word is
+/// indistinguishable from a redirection (a harmless over-approximation).
 /// </summary>
 internal static partial class ShellTokenizer
 {
@@ -68,16 +69,35 @@ internal static partial class ShellTokenizer
         private readonly List<int> _hereStringAt = [];
         private readonly List<string[]> _stages = [];
         private readonly HashSet<int> _readerPipelines = [];
+
+        // Where the current word has an unquoted "{", "}" or ",": only those take part in brace expansion.
+        private readonly List<int> _activeAt = [];
+
+        // Words of the current command left as typed because they expand past the brace cap.
+        private readonly HashSet<string> _overCapWords = new(StringComparer.Ordinal);
+
         private bool _inWord;
         private bool _pipedInto;
         private int _pipelineId;
+        private int _heredocsInPipeline;
         private int _arithmeticParens;
         private int _arithmeticBrackets;
+
+        // Facts about the words of the current command so far, kept as they are added (no rescans).
+        private bool _onlyKeywords = true;
+        private bool _onlyAssignments = true;
+        private bool _integerDeclarer;
 
         public int Position { get; private set; }
 
         /// <summary>Inside <c>$(( ... ))</c>: <c>&lt;&lt;</c> is a shift, not a heredoc.</summary>
         public bool InArithmetic { get; init; }
+
+        /// <summary>
+        /// Whether heredoc / herestring receivers and pipes into a shell are detected. Off for the extra scans that look
+        /// for a reader behind <c>eval</c> / <c>env -S</c> / <c>sh -c</c> (the main scan checks those lines in full).
+        /// </summary>
+        public bool ReaderChecks { get; init; } = true;
 
         public void ScanCommands(bool untilCloseParen)
         {
@@ -125,7 +145,7 @@ internal static partial class ShellTokenizer
                         EndCommand(pipeNext: false);
                         Position++;
                         break;
-                    case '(' when _arithmeticParens > 0 || (!_inWord && Peek(1) == '(' && _words.All(s_compoundKeywords.Contains)):
+                    case '(' when _arithmeticParens > 0 || (!_inWord && Peek(1) == '(' && _onlyKeywords):
                         // "(( ... ))", also after "if" / "while" / ...: arithmetic, not a subshell.
                         _arithmeticParens++;
                         Position++;
@@ -197,6 +217,11 @@ internal static partial class ShellTokenizer
                         ReadRedirect();
                         break;
                     default:
+                        if (c is '{' or '}' or ',')
+                        {
+                            _activeAt.Add(_word.Length);
+                        }
+
                         _word.Append(c);
                         _inWord = true;
                         Position++;
@@ -211,6 +236,7 @@ internal static partial class ShellTokenizer
 
         private void CheckDepth()
         {
+            GuardDeadline.Check();
             if (depth > MaxNesting)
             {
                 throw new ShellUncheckableException("the command is nested too deeply for the guard to check");
@@ -218,34 +244,18 @@ internal static partial class ShellTokenizer
         }
 
         // "<<" is a shift in $(( )), (( )), $[ ] and in the arguments of let and declare -i / typeset -i (bash may read
-        // a heredoc there; taking it as a shift scans the following lines, which is the safe side, so declare, typeset
-        // and local always count).
-        private bool IsShift()
-        {
-            if (InArithmetic || _arithmeticParens > 0 || _arithmeticBrackets > 0)
-            {
-                return true;
-            }
+        // a heredoc there; taking it as a shift scans the following lines, which is the safe side, so any let, declare,
+        // typeset or local word of the command counts).
+        private bool IsShift() => InArithmetic || _arithmeticParens > 0 || _arithmeticBrackets > 0 || _integerDeclarer;
 
-            var program = FindProgram(_words);
-            return program < _words.Count
-                && (ProgramName(_words[program]) == "let" || s_integerDeclarers.Contains(ProgramName(_words[program])));
-        }
-
-        private void FlushWord()
-        {
-            if (_inWord)
-            {
-                _words.Add(_word.ToString());
-                _word.Clear();
-                _inWord = false;
-            }
-        }
-
+        // FlushWord and the brace handling of words: ShellWords.cs.
         private void EndCommand(bool pipeNext)
         {
             FlushWord();
             var hereStrings = TakeHereStrings();
+            var overCap = _overCapWords.Count > 0 ? _overCapWords.ToHashSet(StringComparer.Ordinal) : null;
+            _overCapWords.Clear();
+            (_onlyKeywords, _onlyAssignments, _integerDeclarer) = (true, true, false);
             if (_words.Count == 0)
             {
                 // "( ... ) | sh": the next command is fed by a pipe whose producer is not a simple command.
@@ -255,16 +265,21 @@ internal static partial class ShellTokenizer
 
             var command = _words.ToArray();
             _words.Clear();
+            if (overCap is not null)
+            {
+                CheckOverCapWords(command, overCap);
+            }
+
             var source = _stages.Count > 0 ? _stages[^1] : null;
             commands.Add(command);
-            ExpandNested(command, commands, depth + 1);
+            ExpandNested(command, commands, depth + 1, ReaderChecks);
             AddAlternatePrograms(command);
             if (source is not null)
             {
                 AddXargsCommand(command, source);
             }
 
-            if (IsScriptReader(command))
+            if (ReaderChecks && (hereStrings.Count > 0 || _heredocsInPipeline > 0) && IsScriptReader(command, depth))
             {
                 _readerPipelines.Add(_pipelineId);
                 hereStrings.ForEach(ScanLine);
@@ -274,7 +289,7 @@ internal static partial class ShellTokenizer
             // checked, any other producer fails closed (see StagePayload).
             var pipedInto = _pipedInto;
             _pipedInto = pipeNext;
-            if (pipedInto && IsStdinShell(command))
+            if (ReaderChecks && pipedInto && IsStdinShell(command, depth))
             {
                 if (_stages.Count == 0)
                 {
@@ -289,10 +304,14 @@ internal static partial class ShellTokenizer
             {
                 _stages.Clear();
                 _pipelineId++;
+                _heredocsInPipeline = 0;
             }
         }
 
-        private void ScanLine(string line) => new Scanner(line, commands, depth + 1).ScanCommands(untilCloseParen: false);
+        private void ScanLine(string line) => Nested(line).ScanCommands(untilCloseParen: false);
+
+        // A scanner for text nested in this one (a substitution, a heredoc body, a payload): one level deeper, same mode.
+        private Scanner Nested(string line) => new(line, commands, depth + 1) { ReaderChecks = ReaderChecks };
 
         // The words after "<<<" are data for the command; take them out of its arguments.
         private List<string> TakeHereStrings()
@@ -324,7 +343,7 @@ internal static partial class ShellTokenizer
             {
                 var alternative = command[alternate..];
                 commands.Add(alternative);
-                ExpandNested(alternative, commands, depth + 1);
+                ExpandNested(alternative, commands, depth + 1, ReaderChecks);
             }
         }
 
@@ -341,13 +360,18 @@ internal static partial class ShellTokenizer
             {
                 string[] synthesized = [.. command.Skip(program), .. source.Skip(FindProgram(source) + 1)];
                 commands.Add(synthesized);
-                ExpandNested(synthesized, commands, depth + 1);
+                ExpandNested(synthesized, commands, depth + 1, ReaderChecks);
             }
         }
 
         private void ReadSubstitution()
         {
-            var nested = new Scanner(text, commands, depth + 1) { Position = Position + 2, InArithmetic = Peek(2) == '(' };
+            var nested = new Scanner(text, commands, depth + 1)
+            {
+                Position = Position + 2,
+                InArithmetic = Peek(2) == '(',
+                ReaderChecks = ReaderChecks,
+            };
             nested.ScanCommands(untilCloseParen: true);
             Position = nested.Position;
             _inWord = true;
@@ -367,7 +391,7 @@ internal static partial class ShellTokenizer
                 body.Append(text[end]);
             }
 
-            new Scanner(body.ToString(), commands, depth + 1).ScanCommands(untilCloseParen: false);
+            Nested(body.ToString()).ScanCommands(untilCloseParen: false);
             Position = Math.Min(end + 1, text.Length);
             _inWord = true;
         }
@@ -476,6 +500,7 @@ internal static partial class ShellTokenizer
 
             // Whether a shell reads the body is known once the pipeline has ended (EndCommand fills _readerPipelines).
             _heredocs.Add(new Heredoc(delimiter.ToString(), stripTabs, Expands: !quoted, _pipelineId));
+            _heredocsInPipeline++;
         }
 
         // The body is data, except where a shell runs it or the delimiter is unquoted (then only its substitutions run).
@@ -483,6 +508,7 @@ internal static partial class ShellTokenizer
         {
             foreach (var heredoc in _heredocs)
             {
+                GuardDeadline.Check();
                 var body = new StringBuilder();
                 while (Position < text.Length)
                 {
@@ -498,7 +524,7 @@ internal static partial class ShellTokenizer
                     body.Append(line).Append('\n');
                 }
 
-                var nested = new Scanner(body.ToString(), commands, depth + 1);
+                var nested = Nested(body.ToString());
                 if (_readerPipelines.Contains(heredoc.Pipeline))
                 {
                     nested.ScanCommands(untilCloseParen: false);

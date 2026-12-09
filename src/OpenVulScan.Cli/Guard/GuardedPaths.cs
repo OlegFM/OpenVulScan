@@ -40,15 +40,14 @@ internal static class GuardedPaths
     /// <summary>
     /// A command word as a path: its brace alternatives are expanded on the raw word first, then each is resolved and
     /// checked ("{x/../,a}global.json" is "x/../global.json" and "aglobal.json"; resolving first would drop "{x/.." and
-    /// leave ",a}global.json"). Past the brace cap: guarded.
+    /// leave ",a}global.json"). Past the brace cap the word cannot be checked: <see cref="ShellUncheckableException"/>.
     /// </summary>
     public static bool IsGuardedToken(string token, string cwd, GuardContext context)
     {
-        var alternatives = ShellBraces.Expand(token);
-        if (alternatives is null)
-        {
-            return true;
-        }
+        ArgumentNullException.ThrowIfNull(token);
+        GuardDeadline.Check();
+        var alternatives = ShellBraces.Expand(token)
+            ?? throw new ShellUncheckableException("the guard could not check a path with this many brace alternatives");
 
         foreach (var alternative in alternatives)
         {

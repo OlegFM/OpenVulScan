@@ -252,6 +252,105 @@ public sealed class ShellCommandGuardTests
         ("pwsh -ep Bypass -wd src -NoLogo -Command \"dotnet test\"", "", false),
         ("powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1", "", false),
 
+        // fix round 5 — 1: cp/mv/ln long options resolved like getopt
+        ("cp --t=. ../tpl/global.json", "", true),
+        ("mv --t=. ../tpl/global.json", "", true),
+        ("cp --t=src/.. ../tpl/global.json", "", true),
+        ("cp --zz=1 . ../tpl/global.json", "", true),
+        ("cp --b=numbered ../tpl/x.json src/x.json", "", false),
+
+        // 2: readers behind env -S and eval
+        ("echo 'git commit -n -m x' | env -S bash", "", true),
+        ("echo 'git commit -n -m x' | sudo env -S sh", "", true),
+        ("env -S bash <<'EOF'\ngit commit -n -m x\nEOF", "", true),
+        ("env -S 'bash -s' <<< 'git commit -n -m x'", "", true),
+        ("echo 'git commit -n -m x' | eval 'bash -s'", "", true),
+        ("cat x.sh | eval \"sh -s\"", "", true),
+
+        // 3: powershell - reads stdin
+        ("echo 'git commit -n -m x' | powershell -", "", true),
+        ("echo 'git commit -n -m x' | powershell -NoProfile -", "", true),
+
+        // 4: shell keywords and script blocks
+        ("if true; then git commit -n -m x; fi", "", true),
+        ("if git commit -n -m x; then :; fi", "", true),
+        ("for i in 1; do git commit --no-verify -m x; done", "", true),
+        ("while true; do rm .openvulscan.json; break; done", "", true),
+        ("{ git commit -n -m x; }", "", true),
+        ("! git commit -n -m x", "", true),
+        ("true && { rm global.json; }", "", true),
+        ("pwsh -Command \"& { git commit --no-verify -m x }\"", "", true),
+        ("powershell -Command \"& {Remove-Item global.json}\"", "", true),
+        ("pwsh -c \"1..2 | ForEach-Object { Remove-Item .openvulscan.json }\"", "", true),
+        ("for f in *.cs; do echo $f; done", "", false),
+        ("if [ -f x ]; then cat x; fi", "", false),
+        ("pwsh -Command \"Get-ChildItem | ForEach-Object { $_.Name }\"", "", false),
+        ("find . -name '*.cs' -exec grep -l x {} \\;", "", false),
+
+        // 5: brace groups that build the command
+        ("{git,commit,-n,-m,x}", "", true),
+        ("git {commit,-n,-m,x}", "", true),
+        ("{sudo,git} commit -n -m x", "", true),
+        ("{bash,-c,'git commit -n -m x'}", "", true),
+
+        // 6: over-cap brace words
+        ("git commit {--no-verify," + string.Join(',', Enumerable.Range(1, 65).Select(i => "a" + i)) + "} -m x", "", true),
+        ("git commit -{" + string.Join(',', Enumerable.Range(1, 65).Select(i => "m" + i)) + ",n} x", "", true),
+        ("git {commit," + string.Join(',', Enumerable.Range(1, 65).Select(i => "a" + i)) + "} -n -m x", "", true),
+        ("git commit -m \"feat: {x,y,z} {1,2,3} {a,b} {c,d} {e,f} {g,h} {i,j} {k,l}\"", "", false),
+        ("git commit -m feat {x,y,z}{1,2,3}{a,b}{c,d}{e,f}{g,h}{i,j}", "", false),
+
+        // 7: sequence braces
+        ("git commit -{n..n} -m x", "", true),
+        ("rm .openvulscan.jso{m..o}", "", true),
+        ("mkdir -p dir{1..3}", "", false),
+        ("echo {1..100}", "", false),
+        ("rm -f log{1..1000}.txt", "", false),
+        ("git commit -{0..100}n -m x", "", true),
+
+        // 8: env -S escapes
+        ("env -S 'git\\_commit\\_--no-verify\\_-m\\_x'", "", true),
+        ("env -S 'git commit ${FLAGS} -m x'", "", true),
+        ("env -S 'dotnet test #comment'", "", true),
+
+        // 9: xargs gives a shell operands, not stdin
+        ("find . -name \"*.sh\" | xargs -n1 bash", "", false),
+        ("ls | xargs sh", "", false),
+        ("git ls-files | xargs -n1 sh", "", false),
+
+        // 10: PowerShell write cmdlets: only path parameters are paths
+        ("Set-Content -Path data.json -Value '[{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2}]'", "", false),
+        ("Set-Content -Path notes.txt -Value global.json", "", false),
+        ("Out-File -FilePath out.txt -InputObject .openvulscan.json", "", false),
+        ("Copy-Item -Des . ../tpl/global.json", "", true),
+        ("Copy-Item -Destination:. -Path ../tpl/global.json", "", true),
+        ("Set-Content -Pa global.json -Value x", "", true),
+        ("Set-Content -LiteralPath:global.json -Value x", "", true),
+        ("Set-Content -Value x -Path global.json", "", true),
+        ("Remove-Item -Path src/a.cs, global.json", "", true),
+        ("Move-Item global.json -Destination backup", "", true),
+        ("New-Item -ItemType File -Path .openvulscan.json -Force", "", true),
+        ("Set-Content -Zz x global.json", "", true),
+        ("Remove-Item a.cs,global.json", "", true),
+        ("Copy-Item ../tpl/global.json", "", true), // no destination: the current location
+        ("New-Item -Path . -Name global.json -ItemType File", "", true),
+        ("cp -Destination:. ../tpl/global.json", "", true), // cp / rm are PowerShell aliases on Windows
+        ("rm -Path:global.json", "", true),
+        ("Remove-Item -Recurse -Force bin,obj", "", false),
+        ("Get-ChildItem | Where-Object { $_.Length -gt 0 }", "", false),
+        ("cp -p global.json /tmp/backup.json", "", false),
+
+        // round 5 extras: readers inside sh -c and xargs -a, keywords, braces in everyday commands
+        ("echo 'git commit -n -m x' | bash -c 'sh'", "", true),
+        ("echo 'git commit -n -m x' | xargs -a list.txt sh", "", true),
+        ("case x in x) git commit -n -m x;; esac", "", true),
+        ("{,sudo} git commit -n -m x", "", true),
+        ("git commit -m \"$(cat <<'EOF'\nfeat: map {a,b} -> c; { git commit -n; }\nEOF\n)\"", "", false),
+        ("gh pr create --title x --body \"$(cat <<'EOF'\n- `{a,b}` -> c\n- {\n}\nEOF\n)\"", "", false),
+        ("touch file{1..100}.txt", "", false),
+        ("awk '{print $1}' file.txt", "", false),
+        ("echo ${HOME} && cd ${HOME}/x", "", false),
+
         // everyday commands
         ("git commit -m \"fix: handle -n flag\"", "", false),
         ("git commit -m \"--no-verify\"", "", false),
@@ -401,9 +500,53 @@ public sealed class ShellCommandGuardTests
             Assert.True(allocatedMegabytes < 256, $"{label}: {allocatedMegabytes} MB allocated");
             if (input.StartsWith("rm {a,b}", StringComparison.Ordinal))
             {
-                Assert.NotNull(decision); // past the brace cap the pattern counts as matching everything
+                // Past the brace cap the path cannot be checked: denied as such, not as a protected path.
+                Assert.NotNull(decision);
+                Assert.Contains("could not check", decision.Reason, StringComparison.Ordinal);
             }
         }
+    }
+
+    [Fact]
+    public void LongInputsReturnWithinTheDeadline()
+    {
+        static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
+        string[] inputs =
+        [
+            "echo " + Repeat("{..}", 37_500), // ~150 KB of literal braces
+            "echo " + Repeat("{1..9}", 25_000), // one word, 9^25000 alternatives
+            "echo" + Repeat(" {1..9}", 25_000),
+            Repeat("echo {1..9}\n", 25_000),
+            Repeat("x=1 ", 40_000) + Repeat("<<A ", 40_000),
+            Repeat("x=1 ", 40_000) + Repeat("<<A x ", 40_000),
+            Repeat("if ", 40_000) + Repeat("(( 1 )) ", 40_000),
+            "rm " + Repeat("{", 50_000) + Repeat("}", 50_000),
+            "echo " + Repeat("{a,", 20_000) + Repeat("}", 20_000),
+            Repeat("{ ", 40_000) + "git status" + Repeat(" }", 40_000),
+            Repeat("echo x | eval 'bash -s' ; ", 5_000),
+        ];
+        var context = ContextAt("");
+        ShellCommandGuard.Evaluate("git status", context); // JIT
+
+        foreach (var input in inputs)
+        {
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            _ = ShellCommandGuard.Evaluate(input, context);
+            stopwatch.Stop();
+
+            Assert.True(
+                stopwatch.Elapsed < TimeSpan.FromSeconds(2.5),
+                $"{input[..Math.Min(40, input.Length)]}: {stopwatch.Elapsed.TotalMilliseconds} ms");
+        }
+    }
+
+    [Fact]
+    public void PastTheDeadlineTheCommandIsDenied()
+    {
+        var decision = ShellCommandGuard.Evaluate("git status", ContextAt(""), TimeSpan.Zero);
+
+        Assert.NotNull(decision);
+        Assert.Contains("too long", decision.Reason, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -543,6 +543,31 @@ public sealed class SilencingScannerTests
     }
 
     [Fact]
+    public void ProjectDirectoryAnchoredPathInPropsIsMeasuredFromRoot()
+    {
+        // src/Directory.Build.props: $(MSBuildProjectDirectory) is some project below, so it counts as the root (R45).
+        var text = Lines(
+            "<Project>",
+            "  <Import Project=\"..\\eng\\common.props\" />",
+            "  <Import Project=\"$(MSBuildProjectDirectory)\\..\\common.props\" />",
+            "  <Import Project=\"$(MSBuildThisFileDirectory)..\\eng\\common.props\" />",
+            "  <ItemGroup>",
+            "    <Compile Include=\"$(MSBuildProjectDirectory)\\..\\Shared\\*.cs\" />",
+            "    <Compile Include=\"$(MSBuildProjectDirectory)\\Generated\\*.cs\" />",
+            "    <Compile Include=\"Generated\\*.cs\" />",
+            "    <Compile Include=\"..\\Shared\\*.cs\" />",
+            "    <Compile Include=\"$(MSBuildThisFileDirectory)..\\Shared\\*.cs\" />",
+            "  </ItemGroup>",
+            "</Project>");
+        var expected = Expect(
+            (SilencingKind.ProjectImport, 3, 3), (SilencingKind.CompileItem, 6, 6), (SilencingKind.CompileItem, 9, 9));
+
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("src/Directory.Build.props", text)));
+        var unparsable = text.Replace("</Project>", string.Empty, StringComparison.Ordinal);
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("src/Directory.Build.props", unparsable)));
+    }
+
+    [Fact]
     public void SdkOtherThanMicrosoftNetSdkIsMarker()
     {
         var text = Lines(

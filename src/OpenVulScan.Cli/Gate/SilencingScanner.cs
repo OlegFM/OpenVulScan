@@ -32,7 +32,9 @@ internal enum SilencingKind
     ProjectImport,
 
     /// <summary>
-    /// An MSBuild SDK other than <c>Microsoft.NET.Sdk*</c> in a <c>Sdk</c> attribute or <c>&lt;Sdk Name&gt;</c> (ruling R39):
+    /// An MSBuild SDK not on the allowlist (<c>Microsoft.NET.Sdk</c> and its <c>.Web</c>, <c>.Razor</c>, <c>.Worker</c>,
+    /// <c>.BlazorWebAssembly</c>, <c>.WindowsDesktop</c> variants; ruling R46) in a <c>Sdk</c> attribute or
+    /// <c>&lt;Sdk Name&gt;</c> (ruling R39):
     /// one marker per SDK, whose <see cref="SilencingMarker.Text"/> is the name without its version (ruling R44).
     /// </summary>
     SdkReference,
@@ -59,7 +61,9 @@ internal sealed record SilencingMarker(SilencingKind Kind, int Line, int EndLine
 /// </summary>
 internal static partial class SilencingScanner
 {
-    private const string TrustedSdkPrefix = "Microsoft.NET.Sdk";
+    private const string ThisFileDirectory = "$(MSBuildThisFileDirectory)";
+
+    private const string ProjectDirectory = "$(MSBuildProjectDirectory)";
 
     private static readonly CSharpParseOptions s_parseOptions = new(LanguageVersion.Preview);
 
@@ -70,8 +74,15 @@ internal static partial class SilencingScanner
         "NETCOREAPP2_0_OR_GREATER", "NETCOREAPP2_1_OR_GREATER", "NETCOREAPP2_2_OR_GREATER", "NETCOREAPP3_0_OR_GREATER",
         "NETCOREAPP3_1_OR_GREATER");
 
-    // A path starting with one of these is anchored at the declaring file or the project, both in the repository.
-    private static readonly string[] s_anchorProperties = ["$(MSBuildThisFileDirectory)", "$(MSBuildProjectDirectory)"];
+    // Files whose own directory is the project directory (ruling R45); in any other file it is unknown.
+    private static readonly string[] s_projectFileSuffixes = [".csproj", ".csproj.user"];
+
+    // Ruling R46: the SDKs the gate trusts, matched exactly (any case) on the name without its version.
+    private static readonly HashSet<string> s_trustedSdks = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Microsoft.NET.Sdk", "Microsoft.NET.Sdk.Web", "Microsoft.NET.Sdk.Razor", "Microsoft.NET.Sdk.Worker",
+        "Microsoft.NET.Sdk.BlazorWebAssembly", "Microsoft.NET.Sdk.WindowsDesktop",
+    };
 
     // Properties that shape the SDK's default Compile glob (Microsoft.NET.Sdk.DefaultItems.props/.targets) or move
     // an output folder, whose contents the glob excludes, over the sources (rulings R20, R33).
@@ -358,14 +369,15 @@ internal static partial class SilencingScanner
 
             if (isCompile
                 && element.Attributes().Any(a => (IsAttribute(a, "Include") || IsAttribute(a, "Update"))
-                    && IsUnwatchedPath(path, a.Value, s_compileSuffixes)))
+                    && IsUnwatchedPath(path, a.Value, s_compileSuffixes, compileItem: true)))
             {
                 markers.Add(ElementMarker(SilencingKind.CompileItem, element, lines));
             }
 
             var isImport = name.Equals("Import", StringComparison.OrdinalIgnoreCase);
             if (isImport
-                && element.Attributes().Any(a => IsAttribute(a, "Project") && IsUnwatchedPath(path, a.Value, s_watchedImportSuffixes)))
+                && element.Attributes().Any(a => IsAttribute(a, "Project")
+                    && IsUnwatchedPath(path, a.Value, s_watchedImportSuffixes, compileItem: false)))
             {
                 markers.Add(ElementMarker(SilencingKind.ProjectImport, element, lines));
             }
@@ -401,7 +413,7 @@ internal static partial class SilencingScanner
 
         foreach (Match match in CompileItemTag().Matches(text))
         {
-            if (IsUnwatchedPath(path, match.Groups["value"].Value, s_compileSuffixes))
+            if (IsUnwatchedPath(path, match.Groups["value"].Value, s_compileSuffixes, compileItem: true))
             {
                 markers.Add(MatchMarker(SilencingKind.CompileItem, match, lines));
             }
@@ -409,7 +421,7 @@ internal static partial class SilencingScanner
 
         foreach (Match match in ImportTag().Matches(text))
         {
-            if (IsUnwatchedPath(path, match.Groups["value"].Value, s_watchedImportSuffixes))
+            if (IsUnwatchedPath(path, match.Groups["value"].Value, s_watchedImportSuffixes, compileItem: false))
             {
                 markers.Add(MatchMarker(SilencingKind.ProjectImport, match, lines));
             }
@@ -428,25 +440,39 @@ internal static partial class SilencingScanner
 
     /// <summary>
     /// Some <c>;</c>-separated item of <paramref name="value"/> does not end with one of the suffixes (ruling R32c), or
-    /// may resolve outside the repository relative to the declaring file <paramref name="filePath"/> (rulings R39, R42).
+    /// may resolve outside the repository from the declaring file <paramref name="filePath"/> (rulings R39, R42, R45).
     /// </summary>
-    private static bool IsUnwatchedPath(string filePath, string value, string[] suffixes) =>
+    private static bool IsUnwatchedPath(string filePath, string value, string[] suffixes, bool compileItem) =>
         !AllItemsEndWith(value, suffixes)
         || value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Any(item => MayLeaveRepository(filePath, item));
+            .Any(item => MayLeaveRepository(filePath, item, compileItem));
 
     /// <summary>
     /// Whether an MSBuild path may resolve outside the repository: after MSBuild unescaping (<c>%2e</c>), it expands
     /// a property, item or metadata other than a leading <c>$(MSBuildThisFileDirectory)</c> or
-    /// <c>$(MSBuildProjectDirectory)</c>, is rooted, or climbs above the root from the declaring file's directory.
-    /// A <c>**</c> segment counts as no directory (it may match none).
+    /// <c>$(MSBuildProjectDirectory)</c>, is rooted, or climbs above the root from its base directory. A <c>**</c>
+    /// segment counts as no directory (it may match none). Ruling R45, the base: the declaring file's directory for
+    /// an <c>Import</c> and for <c>$(MSBuildThisFileDirectory)</c>; the project directory for a Compile item and for
+    /// <c>$(MSBuildProjectDirectory)</c>, which is the declaring file's directory in a project file and, in an
+    /// imported file (where the importing project is unknown), the repository root.
     /// </summary>
-    private static bool MayLeaveRepository(string filePath, string item)
+    private static bool MayLeaveRepository(string filePath, string item, bool compileItem)
     {
+        var file = filePath.Replace('\\', '/');
+        var fileDepth = file.Count(c => c == '/');
+        var projectDepth = s_projectFileSuffixes.Any(s => file.EndsWith(s, StringComparison.OrdinalIgnoreCase)) ? fileDepth : 0;
+        var depth = compileItem ? projectDepth : fileDepth;
+
         var path = MsBuildEscape().Replace(item, m => ((char)Convert.ToInt32(m.Groups["hex"].Value, 16)).ToString());
-        if (s_anchorProperties.FirstOrDefault(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase)) is { } anchor)
+        if (path.StartsWith(ThisFileDirectory, StringComparison.OrdinalIgnoreCase))
         {
-            path = path[anchor.Length..].TrimStart('/', '\\');
+            path = path[ThisFileDirectory.Length..].TrimStart('/', '\\');
+            depth = fileDepth;
+        }
+        else if (path.StartsWith(ProjectDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            path = path[ProjectDirectory.Length..].TrimStart('/', '\\');
+            depth = projectDepth;
         }
 
         if (path.Contains("$(", StringComparison.Ordinal)
@@ -462,7 +488,6 @@ internal static partial class SilencingScanner
             return true;
         }
 
-        var depth = filePath.Replace('\\', '/').Count(c => c == '/');
         foreach (var segment in path.Split('/'))
         {
             var bare = segment.Trim();
@@ -487,13 +512,13 @@ internal static partial class SilencingScanner
     }
 
     /// <summary>
-    /// Names (the text before <c>/</c>, trimmed) of the <c>;</c>-separated SDKs that do not start with
-    /// <c>Microsoft.NET.Sdk</c> (any case; rulings R39, R44).
+    /// Names (the text before <c>/</c>, trimmed) of the <c>;</c>-separated SDKs that are not on the allowlist
+    /// (rulings R39, R44, R46).
     /// </summary>
     private static IEnumerable<string> UntrustedSdkNames(string value) =>
         value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(sdk => sdk.Split('/')[0].Trim())
-            .Where(name => name.Length > 0 && !name.StartsWith(TrustedSdkPrefix, StringComparison.OrdinalIgnoreCase));
+            .Where(name => name.Length > 0 && !s_trustedSdks.Contains(name));
 
     private static bool IsAttribute(XAttribute attribute, string name) =>
         attribute.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase);

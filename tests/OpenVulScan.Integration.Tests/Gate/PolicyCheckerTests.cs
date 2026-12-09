@@ -566,9 +566,61 @@ public sealed class PolicyCheckerTests
             ["Evil.Sdk", "Other.Evil", "Third.Evil", "Fourth.Evil"],
             violations.Select(v => v.Detail[(v.Detail.LastIndexOf(": ", StringComparison.Ordinal) + 2)..]));
 
-        // A new project file has no old side: every name in it is new.
+        // A new project file has no old side: every name in it is new (accepted: new SDK names are human-only).
         var created = Check(Change("tests/T/T.csproj", null, old, added: [1, 2], status: 'A'));
         Assert.Equal(Expect((PolicyViolationKind.SilencingRouteAdded, "tests/T/T.csproj", 1)), Summary(created));
+    }
+
+    [Fact]
+    public void PrefixLookalikeSdkIsViolation()
+    {
+        var old = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "</Project>");
+        var edited = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk.Evil/1.0.0\">",
+            "  <Sdk Name=\"Microsoft.NET.SdkX\" />",
+            "  <Sdk Name=\"microsoft.net.sdk.worker/10.0.100\" />",
+            "  <Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk.BlazorWebAssembly;Microsoft.NET.Sdk.WindowsDesktop\" />",
+            "</Project>");
+
+        var violations = Check(Change("src/App/App.csproj", old, edited, added: [1, 2, 3, 4], removed: [1]));
+
+        // Ruling R46: an exact allowlist; a name that merely starts with Microsoft.NET.Sdk is a foreign SDK.
+        Assert.Equal(
+            Expect(
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 1),
+                (PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2)),
+            Summary(violations));
+        Assert.EndsWith(": Microsoft.NET.Sdk.Evil", violations[0].Detail, StringComparison.Ordinal);
+        Assert.EndsWith(": Microsoft.NET.SdkX", violations[1].Detail, StringComparison.Ordinal);
+    }
+
+    // ---- repository-escape base for Compile items (R45) -----------------------------------------------------
+
+    private static readonly string s_emptyItemGroup = Lines("<Project>", "  <ItemGroup>", "  </ItemGroup>", "</Project>");
+
+    [Fact]
+    public void CompileIncludeEscapingFromImportedPropsIsViolation()
+    {
+        // Items resolve from the importing project's directory, unknown here: measured from the repository root.
+        var edited = Lines(
+            "<Project>", "  <ItemGroup>", "    <Compile Include=\"../../../x/*.cs\" />",
+            "    <Compile Include=\"$(MSBuildThisFileDirectory)../../../x/*.cs\" />", "  </ItemGroup>", "</Project>");
+
+        var violations = Check(Change("src/App/build/x.props", s_emptyItemGroup, edited, added: [3, 4]));
+
+        Assert.Equal(Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/build/x.props", 3)), Summary(violations));
+    }
+
+    [Fact]
+    public void SharedCompileIncludeFromCsprojIsAllowed()
+    {
+        // In a project file the declaring directory is the project directory.
+        var edited = Lines(
+            "<Project>", "  <ItemGroup>", "    <Compile Include=\"..\\Shared\\*.cs\" />",
+            "    <Compile Include=\"$(MSBuildProjectDirectory)\\..\\Shared\\**\\*.cs\" />", "  </ItemGroup>", "</Project>");
+
+        Assert.Empty(Check(Change("src/App/App.csproj", s_emptyItemGroup, edited, added: [3, 4])));
+        Assert.Empty(Check(Change("src/App/App.csproj.user", s_emptyItemGroup, edited, added: [3, 4])));
     }
 
     private static readonly string s_slnxBoth = Lines(

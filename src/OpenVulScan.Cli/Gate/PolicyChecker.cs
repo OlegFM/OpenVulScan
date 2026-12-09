@@ -123,7 +123,7 @@ internal static partial class PolicyChecker
     };
 
     /// <summary>
-    /// Ruling R44: an MSBuild SDK other than <c>Microsoft.NET.Sdk*</c> whose name the file's old side lacks. Names
+    /// Ruling R44: an MSBuild SDK not on the allowlist (R46) whose name the file's old side lacks. Names
     /// compare without versions and case, so a version bump, a reorder, a move within the file or a removal passes.
     /// Each new name is reported once, at its first line.
     /// </summary>
@@ -780,7 +780,7 @@ internal static partial class PolicyChecker
         SilencingKind.CompileExclusion => "compile exclusion",
         SilencingKind.CompileItem => "Compile item that is not a .cs file in the repository",
         SilencingKind.ProjectImport => "Import of a file the gate does not scan or that may lie outside the repository",
-        SilencingKind.SdkReference => "MSBuild SDK other than Microsoft.NET.Sdk",
+        SilencingKind.SdkReference => "MSBuild SDK not on the Microsoft.NET.Sdk allowlist",
         _ => "solution project entry",
     };
 

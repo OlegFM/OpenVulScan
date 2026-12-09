@@ -27,11 +27,27 @@ public static class FailDetector
 
         var fails = new List<AnalysisFail>();
 
+        DetectMissingAssetsFile(project, fails);
         DetectMissingReferences(project, fails);
         DetectWorkspaceFailures(project, fails);
         DetectTypeFailures(project, fails);
 
         return fails;
+    }
+
+    /// <summary>
+    /// A design-time build skips package resolution when the assets file is missing (no NETSDK1004 from MSBuild), so
+    /// the project would load without its package references; reported as the SDK's NETSDK1004.
+    /// </summary>
+    private static void DetectMissingAssetsFile(LoadedProject project, List<AnalysisFail> fails)
+    {
+        if (project.MissingAssetsFile)
+        {
+            fails.Add(new AnalysisFail(
+                "V051",
+                $"NETSDK1004: project.assets.json not found for {project.FilePath}; run 'dotnet restore'",
+                project.FilePath));
+        }
     }
 
     private static void DetectMissingReferences(LoadedProject project, List<AnalysisFail> fails)

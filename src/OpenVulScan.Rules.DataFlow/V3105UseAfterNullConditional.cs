@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace OpenVulScan;
 
-[Rule("V3105", RuleSeverity.Level1, "CWE-690", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3105", RuleSeverity.Level1, "CWE-690", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.NullSafety)]
 public sealed class V3105UseAfterNullConditional : NullStateRuleBase
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

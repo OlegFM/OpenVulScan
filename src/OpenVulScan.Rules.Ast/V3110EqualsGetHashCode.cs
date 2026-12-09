@@ -2,7 +2,7 @@ using Microsoft.CodeAnalysis;
 
 namespace OpenVulScan;
 
-[Rule("V3110", RuleSeverity.Level1, "CWE-581", RuleCategory.GeneralAnalysis, AnalysisCapability.Symbol)]
+[Rule("V3110", RuleSeverity.Level1, "CWE-581", RuleCategory.GeneralAnalysis, AnalysisCapability.Symbol, Tags = RuleTags.ApiMisuse)]
 public sealed class V3110EqualsGetHashCode : SymbolRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

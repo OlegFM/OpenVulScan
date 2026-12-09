@@ -10,6 +10,9 @@ internal sealed class Program
         rootCommand.AddCommand(new AnalyzeCommand());
         rootCommand.AddCommand(new RulesCommand());
         rootCommand.AddCommand(new BaselineCommand());
+        rootCommand.AddCommand(new GateCommand());
+        rootCommand.AddCommand(new HookCommand());
+        rootCommand.AddCommand(new GuardCommand());
         return await rootCommand.InvokeAsync(args).ConfigureAwait(false);
     }
 }

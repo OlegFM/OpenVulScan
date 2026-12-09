@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace OpenVulScan;
 
-[Rule("V3003", RuleSeverity.Level1, "CWE-571", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast)]
+[Rule("V3003", RuleSeverity.Level1, "CWE-571", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast, Tags = RuleTags.SuspiciousExpression)]
 public sealed class V3003IdenticalCondition : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

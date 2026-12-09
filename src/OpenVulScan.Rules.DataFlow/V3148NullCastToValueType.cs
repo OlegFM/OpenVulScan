@@ -17,7 +17,7 @@ namespace OpenVulScan;
 /// the family edge refiner. Cross-variable correlation (PVS's min/max example) is out of
 /// scope by ADR-004.
 /// </remarks>
-[Rule("V3148", RuleSeverity.Level2, "CWE-476", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3148", RuleSeverity.Level2, "CWE-476", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.NullSafety)]
 public sealed class V3148NullCastToValueType : NullStateRuleBase
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

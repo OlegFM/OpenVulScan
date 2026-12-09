@@ -18,7 +18,7 @@ namespace OpenVulScan;
 /// handles the body's own <c>field.Dispose()</c> calls shallowly; the virtual
 /// <c>Dispose(bool disposing)</c> / <c>base.Dispose()</c> pattern is a documented follow-up.
 /// </remarks>
-[Rule("V3073", RuleSeverity.Level0, "CWE-404", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3073", RuleSeverity.Level0, "CWE-404", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.Disposal)]
 public sealed class V3073MembersNotDisposed : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

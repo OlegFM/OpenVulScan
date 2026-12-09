@@ -517,3 +517,86 @@ finding the agent believes is a false positive *(my call)*:
 - **Fingerprint brittleness** when the flagged line itself is edited (accepted, see 6.3.2).
 - **Small initial allow-list** until Phase 6 calibration (ovs-l0e) produces precision data.
 - **Flaky MSBuild loads** (ovs-2yp) would show up as exit 2; one retry mitigates.
+
+## Amendments (2026-12-09 plan)
+
+Decided while planning and building. Where they differ from the text above, the amendments win.
+See ADR-005 (`docs/adr/005-agent-commit-gate.md`).
+
+- **A1 Restore detection.** §6.3 step 4 compared `project.assets.json` mtime with the project
+  file. A no-op `dotnet restore` (and `git checkout`/`pull`) leaves the assets file older
+  forever, so that rule would stick at exit 2. As built: design-time builds skip
+  `ResolvePackageAssets` when the assets file is missing, so NETSDK1004 never appears on its
+  own. The Frontend loader reports every SDK-style project with no `project.assets.json` in the
+  intermediate-assembly directory chain as fail `V051` (the message contains `NETSDK1004`). The
+  gate refuses (exit 2) without retry; the fix, for the human, is `dotnet restore --force` (a
+  plain restore no-ops on a corrupt assets file). Side effect: `ovs analyze` and `ovs baseline`
+  also refuse unrestored SDK projects, package-free ones included.
+- **A2 Other parents.** Conflicted `cherry-pick` and `revert` also run pre-commit.
+  `CHERRY_PICK_HEAD` and `REVERT_HEAD^` count as other parents like `MERGE_HEAD`, and the
+  other-parent exemption covers protected files and baseline growth too, not only suppression
+  lines.
+- **A3 Added lines are never suppressed.** A finding whose start line the commit adds (every
+  line of an added file) is reported even inside an existing human suppression range
+  (class-level `[SuppressMessage]`, an open `disable-block`). Same principle as the baseline:
+  the agent owns the lines it writes.
+- **A4 Enable-block pairing.** Removing an `ovs:enable-block` is allowed only when the
+  `disable-block` it closes (paired as `InlineSuppressionParser` pairs them) is removed in the
+  same commit; any other removal is a violation.
+- **A5 Compile errors in untouched files.** If the commit changes no project or build file, the
+  gate recompiles with HEAD text for the staged files; errors that vanish at HEAD are caused by
+  the commit, so exit 1 (the agent fixes them). Errors that also exist at HEAD are exit 2.
+- **A6 Tool pin.** Only the `openvulscan.cli` entry of `.config/dotnet-tools.json` is protected;
+  other tools may be added. The gate refuses (exit 2) when the running `ovs` version differs
+  from the pinned one.
+- **A7 Not-analyzed files.** Staged C# files that belong to no loaded project are listed in a
+  notice; they do not change the exit code.
+- **A8 Excluded paths.** Policy checks skip paths matched by the config's `exclude` globs
+  (human-owned; findings there are dropped anyway). Protected files and the configured baseline
+  are always policy-checked, whatever `exclude` says.
+- **A9 Whitespace.** Unified diffs use `--ignore-all-space` (`-w`), so re-indenting a human
+  suppression is not "adding" it and 0-to-N indentation changes (a file-scoped namespace
+  conversion) do not count as added lines. Because `-w` hides whitespace edits inside a line,
+  the gate refines git's line sets: an unchanged-line pair whose trimmed texts differ counts as
+  changed (added and removed).
+- **A10 Unicode line breaks and encodings.** Files whose old or new text contains a lone CR,
+  U+0085, U+2028 or U+2029, or that are UTF-16/32, are treated as added files by the policy and
+  the unsuppressible-line set (git's and Roslyn's line numbers would differ). Renames from an
+  excluded path or from another kind of file are treated as added too.
+- **A11 Policy before the fast path.** The policy check runs on every commit before the "no C#
+  or project changes" fast path, because symlinks and gitlinks are violations whatever the file
+  kind.
+- **A12 Violations are never lost.** A violation found before a later failure (deadline, git
+  error, load failure) is still reported, and exit 3 wins over 2.
+- **A13 HEAD comparison must be trustworthy.** The compile-only HEAD re-analysis (A5) refuses
+  (exit 2) when it reports a load fail or loads no documents; the error comparison counts
+  duplicates.
+- **A14 Merges and cherry-picks.** Lines a merge brings from the other parent keep human
+  suppressions: a line is unsuppressible only when it is added relative to HEAD and to every
+  other parent. Rename pairings and files where git and Roslyn line numbers differ keep all
+  lines unsuppressible.
+- **A15 Orphan matches are reported.** A finding matched to a baseline entry of a file that no
+  longer exists in the index (treated as a rename) is listed in the report (`orphanMatches`).
+- **A16 Submodules.** All git change listings use `--ignore-submodules=none`, so `ignore = all`
+  in `.gitmodules` cannot hide a gitlink.
+- **A17 Unstaged evaluation files.** Tracked `NuGet.config`, `Directory.Build.*`,
+  `Directory.Packages.props`, `global.json` and similar files with unstaged edits make the gate
+  refuse, like unstaged project files.
+- **A18 Output.** The did-not-run report lists load messages and all compile errors; `Notice`
+  prints for every status; an unknown status is an internal error.
+- **A19 Claude Code guard as built (§6.5).** `ovs guard claude-code` is a speed bump; the commit
+  gate's exit 3, the hook and the CI range gate decide. Differences from §6.5:
+  - git plumbing that writes refs or objects without running hooks is denied (`commit-tree`,
+    `update-ref`, `replace`, `fast-import`, `filter-branch`, `filter-repo`, `symbolic-ref`), as are
+    writes to any path with a `.git` segment; `hash-object`, `mktree`, `read-tree` and
+    `update-index` stay allowed.
+  - Both the session repository and the target repository (the nearest existing ancestor of an
+    edited file) are checked; either deny wins.
+  - The whole `.config/dotnet-tools.json` is protected, not only the `ovs` pin (tools are added
+    with `dotnet tool install`).
+  - Fail-closed with a 2 s time budget per decision: anything it cannot check (parse limits,
+    caps, internal errors) is denied. It always exits 0; a deny is JSON on stdout.
+  - The hook command is `DOTNET_NOLOGO=1 dotnet ovs guard claude-code`; the first-run banner
+    would otherwise corrupt the JSON.
+  - Residuals (shell grammar, other repositories, network shares, cwd outside a repository)
+    are listed in ADR-005, "Guard residuals".

@@ -8,12 +8,43 @@ internal sealed class AnalyzeCommandHandler
     {
         try
         {
-            var (filteredDiagnostics, fails, registry) = await AnalysisRunner.RunAnalysisAsync(
-                options.Path,
-                options.Include,
-                options.Exclude,
-                options.Suppress,
+            IReadOnlySet<string>? ruleCodes = null;
+            if (options.Rules.Count > 0 || options.Tags.Count > 0)
+            {
+                var selection = RuleSelection.Resolve(
+                    RuleRegistryFactory.CreateFromBaseDirectory(), options.Rules, options.Tags);
+                if (selection.UnknownCodes.Count > 0 || selection.UnknownTags.Count > 0)
+                {
+                    var problems = new List<string>();
+                    if (selection.UnknownCodes.Count > 0)
+                    {
+                        problems.Add($"Unknown rule code(s): {string.Join(", ", selection.UnknownCodes)}");
+                    }
+
+                    if (selection.UnknownTags.Count > 0)
+                    {
+                        problems.Add($"Unknown tag(s): {string.Join(", ", selection.UnknownTags)}");
+                    }
+
+                    await WriteErrorAsync(outputStream, string.Join(Environment.NewLine + "Error: ", problems)).ConfigureAwait(false);
+                    return 2;
+                }
+
+                ruleCodes = selection.Codes;
+            }
+
+            var result = await AnalysisRunner.RunAsync(
+                new AnalysisRequest(options.Path)
+                {
+                    Include = options.Include,
+                    Exclude = options.Exclude,
+                    BaselinePath = options.Suppress,
+                    RuleCodes = ruleCodes,
+                },
                 cancellationToken).ConfigureAwait(false);
+            var filteredDiagnostics = result.Diagnostics;
+            var fails = result.Fails;
+            var registry = result.Registry;
 
             await WriteOutputAsync(filteredDiagnostics, fails, registry.GetAll(), options.Format, outputStream, cancellationToken).ConfigureAwait(false);
 

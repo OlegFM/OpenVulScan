@@ -13,6 +13,9 @@ public sealed class RuleAttribute : Attribute
 
     public AnalysisCapability Capabilities { get; }
 
+    /// <summary>Comma-separated family tags (see <see cref="RuleTags"/>).</summary>
+    public string Tags { get; set; } = "";
+
     public RuleAttribute(string code, RuleSeverity defaultLevel, string cwe, RuleCategory category, AnalysisCapability capabilities)
     {
         Code = code;

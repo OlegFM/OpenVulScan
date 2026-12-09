@@ -25,7 +25,7 @@ namespace OpenVulScan;
 /// idiom and out of scope.
 /// </para>
 /// </remarks>
-[Rule("V3120", RuleSeverity.Level1, "CWE-835", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast)]
+[Rule("V3120", RuleSeverity.Level1, "CWE-835", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast, Tags = RuleTags.Loops)]
 public sealed class V3120InfiniteLoop : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

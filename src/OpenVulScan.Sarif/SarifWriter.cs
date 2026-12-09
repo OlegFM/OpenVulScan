@@ -79,7 +79,7 @@ public sealed class SarifWriter
                                 .Select(r => new SarifRule(
                                     Id: r.Code,
                                     Name: r.RuleType.Name,
-                                    ShortDescription: new SarifMessage(r.RuleType.Name),
+                                    ShortDescription: new SarifMessage(string.IsNullOrEmpty(r.Title) ? r.RuleType.Name : r.Title),
                                     Properties: new Dictionary<string, string>
                                     {
                                         { "cwe", r.Cwe },

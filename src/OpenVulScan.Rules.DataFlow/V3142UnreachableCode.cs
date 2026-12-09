@@ -21,7 +21,7 @@ namespace OpenVulScan;
 /// base class is <see cref="AstRule"/> purely as the per-method entry point.
 /// </para>
 /// </remarks>
-[Rule("V3142", RuleSeverity.Level2, "CWE-561", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3142", RuleSeverity.Level2, "CWE-561", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.DeadCode)]
 public sealed class V3142UnreachableCode : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

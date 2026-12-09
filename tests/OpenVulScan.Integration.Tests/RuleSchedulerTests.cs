@@ -81,6 +81,45 @@ public class RuleSchedulerTests
             () => scheduler.AnalyzeAsync(compilation, cts.Token));
     }
 
+    [Fact]
+    public async Task SchedulerWithFilterRunsOnlySelectedRules()
+    {
+        var compilation = CreateTestCompilation("class C { void M(int a, int x) { var b = a == a; x = x; } }");
+        var registry = RuleRegistryFactory.CreateFromBaseDirectory();
+
+        var scheduler = new RuleScheduler(registry, null, new HashSet<string>(StringComparer.Ordinal) { "V3005" });
+        var diagnostics = await scheduler.AnalyzeAsync(compilation, CancellationToken.None);
+
+        Assert.NotEmpty(diagnostics);
+        Assert.All(diagnostics, d => Assert.Equal("V3005", d.Id));
+    }
+
+    [Fact]
+    public async Task SchedulerWithEmptyFilterRunsNoRules()
+    {
+        var compilation = CreateTestCompilation("class C { void M(int a, int x) { var b = a == a; x = x; } }");
+        var registry = RuleRegistryFactory.CreateFromBaseDirectory();
+
+        var scheduler = new RuleScheduler(registry, null, new HashSet<string>(StringComparer.Ordinal));
+        var diagnostics = await scheduler.AnalyzeAsync(compilation, CancellationToken.None);
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task SchedulerReportsRuleWhoseConstructorThrows()
+    {
+        var compilation = CreateTestCompilation("class C { }");
+        var registry = new RuleRegistry();
+        registry.Scan(typeof(RuleSchedulerTests).Assembly);
+        var warnings = new List<string>();
+
+        var scheduler = new RuleScheduler(registry, warnings.Add);
+        await scheduler.AnalyzeAsync(compilation, CancellationToken.None);
+
+        Assert.Contains(warnings, w => w.Contains("BROKEN01", StringComparison.Ordinal));
+    }
+
     #region Dummy Rules
 
     [Rule("TEST001", RuleSeverity.Level1, "CWE-000", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast)]

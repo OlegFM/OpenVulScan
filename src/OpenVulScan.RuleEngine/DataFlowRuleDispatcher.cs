@@ -28,6 +28,11 @@ public sealed class DataFlowRuleDispatcher<TLattice>
         foreach (var tree in _compilation.SyntaxTrees)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (GeneratedCodeDetector.IsGenerated(tree))
+            {
+                continue;
+            }
+
             var model = _compilation.GetSemanticModel(tree);
 
             foreach (var method in tree.GetRoot(cancellationToken).DescendantNodesAndSelf().OfType<MethodDeclarationSyntax>())

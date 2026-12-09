@@ -7,6 +7,7 @@ using Xunit;
 
 namespace OpenVulScan.Tests;
 
+[Collection(MsBuildCollection.Name)]
 public class AnalyzeCommandTests
 {
     private static string GetSolutionPath()
@@ -103,6 +104,71 @@ public class AnalyzeCommandTests
         Assert.Equal(2, result);
     }
 
+    [Fact]
+    public async Task AnalyzeWithUnknownRuleReturns2()
+    {
+        using var stream = new MemoryStream();
+
+        var result = await AnalyzeCommandHandler.ExecuteAsync(new AnalyzeOptions
+        {
+            Path = "nonexistent.csproj",
+            Format = "text",
+            Output = null,
+            Include = null,
+            Exclude = null,
+            Suppress = null,
+            Rules = ["V9999"],
+        }, stream, CancellationToken.None);
+
+        Assert.Equal(2, result);
+        stream.Position = 0;
+        using var reader = new StreamReader(stream);
+        var output = await reader.ReadToEndAsync();
+        Assert.Contains("V9999", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnalyzeWithRulesFilterReportsOnlySelectedRule()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        Directory.CreateDirectory(tempDir);
+        var projectPath = Path.Combine(tempDir, "Filtered.csproj");
+        await File.WriteAllTextAsync(
+            projectPath,
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n" +
+            "  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>\n" +
+            "</Project>");
+        await File.WriteAllTextAsync(
+            Path.Combine(tempDir, "C.cs"),
+            "class C { int M(int a, int x) { x = x; return a == a ? 1 : 0; } }");
+
+        try
+        {
+            using var stream = new MemoryStream();
+
+            await AnalyzeCommandHandler.ExecuteAsync(new AnalyzeOptions
+            {
+                Path = projectPath,
+                Format = "text",
+                Output = null,
+                Include = null,
+                Exclude = null,
+                Suppress = null,
+                Rules = ["V3001"],
+            }, stream, CancellationToken.None);
+
+            stream.Position = 0;
+            using var reader = new StreamReader(stream);
+            var output = await reader.ReadToEndAsync();
+            Assert.Contains("V3001", output, StringComparison.Ordinal);
+            Assert.DoesNotContain("V3005", output, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     // No wall-clock assert here: a cold MSBuildWorkspace load on a shared CI
     // runner varied 11s..31s across two days (5s and 30s budgets both broke).
     // Hangs are caught by the workflow-level timeout; a real perf budget needs
@@ -121,6 +187,7 @@ public class AnalyzeCommandTests
 
         try
         {
+            await ProjectRestore.RunAsync(tempDir, projectPath);
             using var stream = new MemoryStream();
 
             var result = await AnalyzeCommandHandler.ExecuteAsync(new AnalyzeOptions

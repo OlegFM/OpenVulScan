@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace OpenVulScan;
 
-[Rule("V3025", RuleSeverity.Level1, "CWE-628", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast)]
+[Rule("V3025", RuleSeverity.Level1, "CWE-628", RuleCategory.GeneralAnalysis, AnalysisCapability.Ast, Tags = RuleTags.ApiMisuse)]
 public sealed class V3025FormatMismatch : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

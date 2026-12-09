@@ -18,7 +18,7 @@ namespace OpenVulScan;
 /// reads an already-Disposed receiver and is reported as a re-dispose.
 /// MAY semantics may over-report on branchy flow; accepted per the PVS-faithful choice.
 /// </remarks>
-[Rule("V3178", RuleSeverity.Level1, "CWE-672", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3178", RuleSeverity.Level1, "CWE-672", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.Disposal)]
 public sealed class V3178UseOfDisposedObject : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

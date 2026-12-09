@@ -25,6 +25,11 @@ public sealed class AstRuleDispatcher
         foreach (var tree in _compilation.SyntaxTrees)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (GeneratedCodeDetector.IsGenerated(tree))
+            {
+                continue;
+            }
+
             var model = _compilation.GetSemanticModel(tree);
             var root = tree.GetRoot(cancellationToken);
 

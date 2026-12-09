@@ -17,7 +17,7 @@ namespace OpenVulScan;
 /// excluded by <see cref="DisposeFlow"/> (they dispose by construction and their lowered
 /// null-guarded finally would otherwise false-positive). Escaping resources are dropped.
 /// </remarks>
-[Rule("V3114", RuleSeverity.Level2, "CWE-404", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow)]
+[Rule("V3114", RuleSeverity.Level2, "CWE-404", RuleCategory.GeneralAnalysis, AnalysisCapability.DataFlow, Tags = RuleTags.Disposal)]
 public sealed class V3114NotDisposedBeforeReturn : AstRule
 {
     private static readonly DiagnosticDescriptor s_descriptor = new(

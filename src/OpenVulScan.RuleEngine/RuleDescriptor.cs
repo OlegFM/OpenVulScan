@@ -6,4 +6,9 @@ public sealed record RuleDescriptor(
     string Cwe,
     RuleCategory Category,
     AnalysisCapability Capabilities,
-    Type RuleType);
+    Type RuleType)
+{
+    public string Title { get; init; } = "";
+
+    public IReadOnlyList<string> Tags { get; init; } = [];
+}

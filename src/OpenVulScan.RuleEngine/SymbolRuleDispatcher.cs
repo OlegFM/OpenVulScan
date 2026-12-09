@@ -20,7 +20,8 @@ public sealed class SymbolRuleDispatcher
     {
         cancellationToken.ThrowIfCancellationRequested();
         var diagnostics = new List<Diagnostic>();
-        WalkNamespace(_compilation.GlobalNamespace, diagnostics, cancellationToken);
+        // Own assembly only: compilation.GlobalNamespace merges referenced assemblies' symbols.
+        WalkNamespace(_compilation.Assembly.GlobalNamespace, diagnostics, cancellationToken);
         return diagnostics;
     }
 
@@ -59,7 +60,9 @@ public sealed class SymbolRuleDispatcher
 
     private void DispatchSymbol(ISymbol symbol, List<Diagnostic> diagnostics, CancellationToken cancellationToken)
     {
-        if (!symbol.Locations.Any(l => l.IsInSource))
+        var sourceLocations = symbol.Locations.Where(l => l.IsInSource).ToList();
+        if (sourceLocations.Count == 0
+            || sourceLocations.All(l => l.SourceTree is { } t && GeneratedCodeDetector.IsGenerated(t)))
         {
             return;
         }

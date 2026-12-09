@@ -182,6 +182,9 @@ an adversary. The CI gate in range mode (`--worktree --policy-range`) is the aut
   fresh checkout sees none of them (ovs-tri.30).
 - CI range mode does not apply the "added lines are never suppressible" rule to existing human
   suppressions (ovs-tri.30).
+- A CI push run without a usable `before` (force push, all-zero SHA) has no policy range, so a
+  deleted `.openvulscan.json` there exits 0 as "not adopted"; the pull-request range check
+  (`--policy-range <base>..<head>`) catches it.
 
 **Guard residuals** (decision 9; follow-up bead ovs-tri.29). The guard is deliberately not a
 full shell parser; a determined agent can pass it, and the commit gate and CI catch the result.
@@ -206,5 +209,7 @@ full shell parser; a determined agent can pass it, and the commit gate and CI ca
 - *`NotebookEdit`* is allowed (not C#).
 - *Nested repositories* that did not adopt the gate, and other names of the same machine or
   user share, are not recognised.
+- *A FIFO (named pipe) at an edited path* blocks the guard's read; the hook then times out and
+  the tool call is allowed (the hook process fails open, decision 9).
 - *Known false denies:* literal array producers, `xargs -0 sh -c` loops, `Join-Path`
   destinations. The agent stops and reports; the human decides.

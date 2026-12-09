@@ -18,7 +18,12 @@ All notable changes to this project are documented in this file. The format is b
   branch has no config; a policy violation stays exit 3 whatever fails after it. Lines the commit
   adds are never suppressed, except lines a merge brings from the other parent. The text report
   goes to stderr; `--format json` writes JSON to stdout or `--output`. `--worktree` analyses the
-  checked-out files (CI); `--policy-range <from>..<to>` adds the range's policy changes for review.
+  checked-out files (CI); `--policy-range <from>..<to>` adds the range's policy changes for review,
+  and a range that deletes `.openvulscan.json` (or one that is malformed or has an end git cannot
+  resolve, such as an unfetched base in a shallow checkout) is exit 2, never "not adopted". The gate
+  always hands the loader an overlay (empty when no C# file differs from HEAD), so a failed MSBuild
+  load is exit 2 with the real error, never a silent partial analysis through the
+  `compile_commands.json` fallback; `ovs analyze` is unchanged.
 - **`ovs guard claude-code`** — a Claude Code `PreToolUse` hook for repositories with `.openvulscan.json`.
   It reads the tool call from stdin and prints a deny decision (UTF-8, no BOM, exit 0 always) for shell
   commands that bypass the gate (`Bash`, `PowerShell`) and for `Edit`/`MultiEdit`/`Write` that touch the
@@ -49,6 +54,11 @@ All notable changes to this project are documented in this file. The format is b
   past 64 alternatives is denied unless the word is plain data; `\??\` paths are read as `\\?\`
   (so `\??\UNC\localhost\c$\…` is `c:\…`), and the admin share of any other host, other `??`
   segments and other device paths are denied as uncheckable.
+  An existing file is read on the handle in chunks and denied as uncheckable once it passes the 32 MB
+  cap (a link, device or growing file has no usable length); a project path that does not sit under
+  the repository root as written (a symlinked directory) is judged at the root, so an added escaping
+  `Compile`/`Import` is never taken for an in-repo one; the deny reason for a git failure carries
+  git's message.
 - **`ovs hook install` / `ovs hook uninstall`** — write or remove the git `pre-commit` hook that runs
   `dotnet ovs gate` (it honours `core.hooksPath` and linked worktrees). The hook skips repositories
   without `.openvulscan.json`, exits 2 with `dotnet tool restore` advice when the tool is not
@@ -122,16 +132,6 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
-- **Commit gate in CI** — `ovs gate --worktree --policy-range <from>..<to>` no longer passes as
-  "not adopted" when the range deletes `.openvulscan.json`: the config at `<from>` is found, the
-  gate exits 2 ("config deleted in <range>") and lists the range's policy changes for review. The
-  gate always hands the loader an overlay (empty when nothing is staged and in `--worktree`), so a
-  failed MSBuild load is exit 2 instead of a silent partial analysis through the
-  `compile_commands.json` fallback; `ovs analyze` is unchanged.
-- **`ovs guard claude-code`** — an existing file larger than the 32 MB cap is denied as uncheckable
-  without being read; a project path that does not sit under the repository root as written (a
-  symlinked directory) is judged at the root, so an added escaping `Compile`/`Import` is never taken
-  for an in-repo one; the deny reason for a git failure carries git's message.
 - **Baseline commands fail safe** — any analysis fail (a missing reference, a rule that failed to
   start) makes `baseline create|update|prune|diff` exit 2 and leave the file untouched. Baseline
   paths must be repo-relative: rooted or `..` rows are rejected in v2 files and dropped in legacy

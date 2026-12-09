@@ -330,9 +330,17 @@ public sealed class ClaudeCodeGuardTests
     [Fact]
     public async Task NetworkPathEditIsJudgedByItsMarkers()
     {
-        // "//host/share" is a UNC path only on Windows; elsewhere a leading "//" is "/" and shares are mounted local paths.
+        // "//host/share" is a UNC path only on Windows; elsewhere a leading "//" is "/" and shares are mounted local paths:
+        // the normal repository rules judge the edit.
         if (!OperatingSystem.IsWindows())
         {
+            using var repo = await AdoptedRepoAsync();
+            var path = "/" + repo.Root + "/src/A.cs";
+            var unixSilencing = Hook("Write", new { file_path = path, content = "// ovs:disable V3080\nclass A { }\n" }, repo.Root);
+            var unixPlain = Hook("Write", new { file_path = path, content = "class A { }\n" }, repo.Root);
+
+            Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(unixSilencing, Read, CancellationToken.None));
+            Assert.Null(await ClaudeCodeGuard.EvaluateAsync(unixPlain, Read, CancellationToken.None));
             return;
         }
 

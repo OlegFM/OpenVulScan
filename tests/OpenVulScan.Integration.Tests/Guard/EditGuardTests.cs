@@ -610,4 +610,32 @@ public sealed class EditGuardTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public void ReadFileCapsTheTargetOfASymbolicLink()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ovs-cap-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var target = Path.Combine(dir, "target.cs");
+            File.WriteAllText(target, new string('a', 64));
+            var link = Path.Combine(dir, "link.cs");
+            try
+            {
+                File.CreateSymbolicLink(link, target);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                return; // symlink creation not permitted here
+            }
+
+            Assert.Throws<ShellUncheckableException>(() => GuardCommand.ReadFile(link, 63));
+            Assert.Equal(new string('a', 64), GuardCommand.ReadFile(link, 64));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
 }

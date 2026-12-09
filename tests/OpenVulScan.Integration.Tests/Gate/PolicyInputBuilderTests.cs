@@ -114,7 +114,8 @@ public sealed class PolicyInputBuilderTests
         var input = await BuildStagedAsync(temp);
 
         Assert.Equal(["src/E.cs", "src/G.cs"], input.Files.Select(f => f.Change.Path));
-        Assert.All(input.Files, f => Assert.Null(f.OldText));
+        Assert.All(input.Files, f => Assert.NotNull(f.OldText));
+        Assert.All(input.Files, f => Assert.Equal(Enumerable.Range(1, new GitLines(f.OldText!).Count), f.RemovedLines.Order()));
         Assert.Equal([1, 2, 3], input.Files[1].AddedLines.Order());
         Assert.Equal(
             Expect((PolicyViolationKind.SuppressionAdded, "src/G.cs", 1)),
@@ -133,11 +134,59 @@ public sealed class PolicyInputBuilderTests
         var input = await BuildStagedAsync(temp);
 
         var file = Assert.Single(input.Files);
-        Assert.Null(file.OldText);
+        Assert.NotNull(file.OldText);
+        Assert.Equal([1, 2], file.RemovedLines.Order());
         Assert.Equal([1, 2], file.AddedLines.Order());
         Assert.Equal(
             Expect((PolicyViolationKind.SuppressionAdded, "src/C.cs", 1)),
             Summary(PolicyChecker.Check(input)));
+    }
+
+    [Fact]
+    public async Task SolutionEntryRemovalWithLoneCarriageReturnIsViolation()
+    {
+        // Ruling R54: the AsAdded paths keep the old text, so the removed project entry is still seen.
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("src/Lib/Lib.csproj", "<Project />\n");
+        temp.WriteFile(
+            "All.sln",
+            "# header\rcomment\nProject(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"Lib\", \"src\\Lib\\Lib.csproj\", \"{1}\"\nEndProject\n");
+        await temp.CommitAllAsync("init");
+        temp.WriteFile("All.sln", "# header\rcomment\n");
+        await temp.GitAsync("add", "-A");
+
+        var input = await BuildStagedAsync(temp);
+
+        var file = Assert.Single(input.Files);
+        Assert.NotNull(file.OldText);
+        var violation = Assert.Single(PolicyChecker.Check(input));
+        Assert.Equal((PolicyViolationKind.SilencingRouteAdded, "All.sln"), (violation.Kind, violation.Path));
+    }
+
+    [Fact]
+    public async Task SolutionEntryRemovalInUtf16SolutionIsViolation()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        var utf16 = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
+        temp.WriteFile("src/Lib/Lib.csproj", "<Project />\n");
+        await File.WriteAllTextAsync(
+            Path.Combine(temp.Root, "All.slnx"),
+            Lines("<Solution>", "  <Project Path=\"src/App/App.csproj\" />", "  <Project Path=\"src/Lib/Lib.csproj\" />", "</Solution>"),
+            utf16,
+            s_ct);
+        await temp.CommitAllAsync("init");
+        await File.WriteAllTextAsync(
+            Path.Combine(temp.Root, "All.slnx"),
+            Lines("<Solution>", "  <Project Path=\"src/App/App.csproj\" />", "</Solution>"),
+            utf16,
+            s_ct);
+        await temp.GitAsync("add", "-A");
+
+        var input = await BuildStagedAsync(temp);
+
+        Assert.NotNull(Assert.Single(input.Files).OldText);
+        var violation = Assert.Single(PolicyChecker.Check(input));
+        Assert.Equal((PolicyViolationKind.SilencingRouteAdded, "All.slnx"), (violation.Kind, violation.Path));
     }
 
     [Fact]
@@ -161,7 +210,7 @@ public sealed class PolicyInputBuilderTests
         var input = await BuildStagedAsync(temp);
 
         Assert.Equal(["src/A.cs", "src/B.cs", "src/C.cs"], input.Files.Select(f => f.Change.Path));
-        Assert.All(input.Files, f => Assert.Null(f.OldText));
+        Assert.All(input.Files, f => Assert.NotNull(f.OldText));
         Assert.Equal([1, 2, 3], input.Files[0].AddedLines.Order());
         Assert.Equal([1, 2], input.Files[1].AddedLines.Order());
         Assert.Equal([1, 2], input.Files[2].AddedLines.Order());

@@ -155,25 +155,35 @@ internal static class PolicyInputBuilder
         if (oldText is null || oldBlob!.WideEncoding || newBlob!.WideEncoding)
         {
             // Ruling R37: git numbers the lines of UTF-16/32 bytes (or treats them as binary), not of the text.
-            return AsAdded(change, newText, others);
+            return AsAdded(change, newText, others, oldText);
         }
 
         if (lines is not null && !string.Equals(lines.OldPath, change.OldPath, StringComparison.Ordinal))
         {
             // The two diffs paired renames differently; never trust line sets of another pairing.
-            return AsAdded(change, newText, others);
+            return AsAdded(change, newText, others, oldText);
         }
 
         // Rulings R36, R43: whitespace edits inside a line become changes; untrustworthy line sets make the file new.
         var refined = LineChangeRefiner.Refine(oldText, newText, lines?.AddedLines ?? s_noLines, lines?.RemovedLines ?? s_noLines);
         return refined is { } sets
             ? new PolicyFileInput(change, oldText, newText, sets.Added, sets.Removed, others)
-            : AsAdded(change, newText, others);
+            : AsAdded(change, newText, others, oldText);
     }
 
-    private static PolicyFileInput AsAdded(GitChange change, string? newText, IReadOnlyList<string?> others)
+    /// <summary>
+    /// Every line of the new text counts as added. Ruling R54: when the old text is trusted as text
+    /// (<paramref name="oldText"/>, the R37/R43 paths) it is kept, with every old line removed, so removed solution
+    /// entries and other old-side markers stay visible; <see cref="PolicyFileInput.TreatedAsAdded"/> tells consumers
+    /// that the line sets are not git's.
+    /// </summary>
+    private static PolicyFileInput AsAdded(GitChange change, string? newText, IReadOnlyList<string?> others, string? oldText = null)
     {
         var count = newText is null ? 0 : new GitLines(newText).Count;
-        return new PolicyFileInput(change, null, newText, Enumerable.Range(1, count).ToHashSet(), s_noLines, others);
+        var removed = oldText is null ? s_noLines : Enumerable.Range(1, new GitLines(oldText).Count).ToHashSet();
+        return new PolicyFileInput(change, oldText, newText, Enumerable.Range(1, count).ToHashSet(), removed, others)
+        {
+            TreatedAsAdded = true,
+        };
     }
 }

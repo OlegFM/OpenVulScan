@@ -104,8 +104,9 @@ internal static partial class SilencingScanner
 
     private static readonly string[] s_compileSuffixes = [".cs"];
 
-    // Files an Import may name: the MSBuild files the gate scans (GateFileKinds.MsBuildXml).
-    private static readonly string[] s_watchedImportSuffixes = [".props", ".targets", ".csproj", ".projitems", ".csproj.user"];
+    // Files an Import may name: the MSBuild files the gate scans that are not project files (ruling R49: a project file
+    // is measured from its own directory, importing one is abnormal MSBuild, so it is a marker).
+    private static readonly string[] s_watchedImportSuffixes = [".props", ".targets", ".projitems"];
 
     public static IReadOnlyList<SilencingMarker> Scan(string path, string text)
     {
@@ -396,8 +397,7 @@ internal static partial class SilencingScanner
                 : null;
             foreach (var attribute in element.Attributes().Where(a => sdkAttribute is not null && IsAttribute(a, sdkAttribute)))
             {
-                var condition = string.Join(
-                    '\n', element.AncestorsAndSelf().SelectMany(e => e.Attributes()).Where(a => IsAttribute(a, "Condition")).Select(a => a.Value));
+                var condition = ConditionChain(element);
                 foreach (var sdk in UntrustedSdkNames(attribute.Value))
                 {
                     markers.Add(StartTagMarker(SilencingKind.SdkReference, element, lines) with
@@ -411,6 +411,35 @@ internal static partial class SilencingScanner
         }
 
         return markers;
+    }
+
+    /// <summary>
+    /// The newline-joined <c>Condition</c> values of <paramref name="element"/> and its ancestors; empty when the element
+    /// surely takes effect. Ruling R52: a <c>Choose</c>, <c>When</c> or <c>Otherwise</c> ancestor is itself a condition,
+    /// so it adds a sentinel, and an <c>Otherwise</c> adds every sibling <c>When</c> condition.
+    /// </summary>
+    private static string ConditionChain(XElement element)
+    {
+        var parts = new List<string>();
+        foreach (var e in element.AncestorsAndSelf())
+        {
+            parts.AddRange(e.Attributes().Where(a => IsAttribute(a, "Condition")).Select(a => a.Value));
+            var name = e.Name.LocalName;
+            if (name.Equals("Otherwise", StringComparison.OrdinalIgnoreCase))
+            {
+                parts.AddRange((e.Parent?.Elements() ?? [])
+                    .Where(w => w.Name.LocalName.Equals("When", StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(w => w.Attributes().Where(a => IsAttribute(a, "Condition")).Select(a => a.Value)));
+            }
+
+            if (name.Equals("Choose", StringComparison.OrdinalIgnoreCase) || name.Equals("When", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("Otherwise", StringComparison.OrdinalIgnoreCase))
+            {
+                parts.Add("<" + name.ToUpperInvariant() + ">");
+            }
+        }
+
+        return string.Join('\n', parts);
     }
 
     /// <summary>MSBuild cannot load unparsable XML either; this only keeps the scan from going blind.</summary>

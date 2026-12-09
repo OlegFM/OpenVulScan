@@ -403,7 +403,7 @@ internal static class GateRunner
                 continue;
             }
 
-            IReadOnlySet<int> added = file.OldText is null
+            IReadOnlySet<int> added = file.OldText is null || file.TreatedAsAdded
                 ? Enumerable.Range(1, SourceText.From(file.NewText).Lines.Count).ToHashSet()
                 : file.AddedLines;
             lines[FullPath(repo, file.Change.Path)] = otherParents.Count == 0

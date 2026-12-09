@@ -485,7 +485,8 @@ public sealed class SilencingScannerTests
             "  <Import Project=\"a.props;b.txt\" />",
             "</Project>");
         var expected = Expect(
-            (SilencingKind.ProjectImport, 6, 6), (SilencingKind.ProjectImport, 7, 7), (SilencingKind.ProjectImport, 8, 8));
+            (SilencingKind.ProjectImport, 5, 5), (SilencingKind.ProjectImport, 6, 6), (SilencingKind.ProjectImport, 7, 7),
+            (SilencingKind.ProjectImport, 8, 8));
 
         Assert.Equal(expected, Spans(SilencingScanner.Scan("Directory.Build.props", text)));
         var unparsable = text.Replace("</Project>", string.Empty, StringComparison.Ordinal);
@@ -565,6 +566,50 @@ public sealed class SilencingScannerTests
         Assert.Equal(expected, Spans(SilencingScanner.Scan("src/Directory.Build.props", text)));
         var unparsable = text.Replace("</Project>", string.Empty, StringComparison.Ordinal);
         Assert.Equal(expected, Spans(SilencingScanner.Scan("src/Directory.Build.props", unparsable)));
+    }
+
+    [Fact]
+    public void ImportOfProjectFileIsMarker()
+    {
+        // Ruling R49: a project file is measured from its own directory, so importing one is never allowed silently.
+        var text = Lines(
+            "<Project>",
+            "  <Import Project=\"Other.csproj\" />",
+            "  <Import Project=\"App.csproj.user\" />",
+            "  <Import Project=\"a.props\" />",
+            "</Project>");
+        var expected = Expect((SilencingKind.ProjectImport, 2, 2), (SilencingKind.ProjectImport, 3, 3));
+
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("Directory.Build.props", text)));
+        var unparsable = text.Replace("</Project>", string.Empty, StringComparison.Ordinal);
+        Assert.Equal(expected, Spans(SilencingScanner.Scan("Directory.Build.props", unparsable)));
+    }
+
+    [Fact]
+    public void ChooseAncestorsMakeSdkMarkersConditioned()
+    {
+        // Ruling R52: Choose/When/Otherwise is a condition without a Condition attribute on the element itself.
+        var text = Lines(
+            "<Project>",
+            "  <Choose>",
+            "    <When Condition=\"'$(A)' == '1'\">",
+            "      <Import Project=\"a.targets\" Sdk=\"X.Sdk\" />",
+            "    </When>",
+            "    <When Condition=\"'$(B)' == '1'\" />",
+            "    <Otherwise>",
+            "      <Import Project=\"b.targets\" Sdk=\"Y.Sdk\" />",
+            "    </Otherwise>",
+            "  </Choose>",
+            "  <Import Project=\"c.targets\" Sdk=\"Z.Sdk\" />",
+            "</Project>");
+
+        var markers = SilencingScanner.Scan("src/App/App.csproj", text).ToDictionary(m => m.Text, StringComparer.Ordinal);
+
+        Assert.NotEmpty(markers["X.Sdk"].Condition!);
+        Assert.NotEmpty(markers["Y.Sdk"].Condition!);
+        Assert.Contains("'$(A)' == '1'", markers["Y.Sdk"].Condition, StringComparison.Ordinal);
+        Assert.Contains("'$(B)' == '1'", markers["Y.Sdk"].Condition, StringComparison.Ordinal);
+        Assert.Empty(markers["Z.Sdk"].Condition!);
     }
 
     [Fact]

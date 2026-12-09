@@ -545,6 +545,78 @@ public sealed class PolicyCheckerTests
     }
 
     [Fact]
+    public void OtherParentSdkAllowanceUsesTheSameConditionPredicate()
+    {
+        // Ruling R50: an SDK a parent only had dormant (conditioned) does not vouch for an unconditioned one.
+        var plain = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "</Project>");
+        var added = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "  <Sdk Name=\"Evil.Sdk\" />", "</Project>");
+        var dormant = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "  <Sdk Name=\"Evil.Sdk\" Condition=\"false\" />", "</Project>");
+
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2)),
+            Summary(Check(Change("src/App/App.csproj", plain, added, added: [2], others: [dormant]))));
+        Assert.Empty(Check(Change("src/App/App.csproj", plain, added, added: [2], others: [added])));
+
+        // Import: same Condition and exact name.
+        var conditionedImport = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <Import Project=\"S.targets\" Sdk=\"Evil.Sdk\" Condition=\"false\" />", "</Project>");
+        var openImport = Lines("<Project Sdk=\"Microsoft.NET.Sdk\">", "  <Import Project=\"S.targets\" Sdk=\"Evil.Sdk\" />", "</Project>");
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 2)),
+            Summary(Check(Change("src/App/App.csproj", plain, openImport, added: [2], others: [conditionedImport]))));
+        Assert.Empty(Check(Change("src/App/App.csproj", plain, openImport, added: [2], others: [openImport])));
+    }
+
+    [Fact]
+    public void OldSdkImportDoesNotVouchForProjectSdkName()
+    {
+        // Ruling R51: the import stays unchanged, but its name is not "known" to <Project Sdk> / <Sdk Name>.
+        var old = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <Import Project=\"S.targets\" Sdk=\"Evil.Sdk\" />", "</Project>");
+        var promoted = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">", "  <Import Project=\"S.targets\" Sdk=\"Evil.Sdk\" />",
+            "  <Sdk Name=\"Evil.Sdk\" />", "</Project>");
+
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 3)),
+            Summary(Check(Change("src/App/App.csproj", old, promoted, added: [3]))));
+    }
+
+    [Fact]
+    public void ChooseBranchesAreConditionsForSdkNames()
+    {
+        // Ruling R52: a dormant import under <Otherwise> does not make its name known.
+        var old = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">",
+            "  <Choose>",
+            "    <When Condition=\"'$(A)' == '1'\" />",
+            "    <Otherwise>",
+            "      <Import Project=\"S.targets\" Sdk=\"X.Sdk\" />",
+            "    </Otherwise>",
+            "  </Choose>",
+            "</Project>");
+        var promoted = Lines(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">",
+            "  <Choose>",
+            "    <When Condition=\"'$(A)' == '1'\" />",
+            "    <Otherwise>",
+            "      <Import Project=\"S.targets\" Sdk=\"X.Sdk\" />",
+            "    </Otherwise>",
+            "  </Choose>",
+            "  <Sdk Name=\"X.Sdk\" />",
+            "</Project>");
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 8)),
+            Summary(Check(Change("src/App/App.csproj", old, promoted, added: [8]))));
+
+        // The sibling When condition changes: the unchanged Otherwise import is re-conditioned, so it is new.
+        var flipped = old.Replace("'$(A)' == '1'", "'$(A)' == '2'", StringComparison.Ordinal);
+        Assert.Equal(
+            Expect((PolicyViolationKind.SilencingRouteAdded, "src/App/App.csproj", 5)),
+            Summary(Check(Change("src/App/App.csproj", old, flipped, added: [3], removed: [3]))));
+    }
+
+    [Fact]
     public void ActivatingConditionedSdkImportIsViolation()
     {
         // Ruling R47: a name is known only from an old SDK that is surely in effect (parsed, no Condition up the tree).

@@ -32,7 +32,14 @@ internal sealed record PolicyFileInput(
     string? NewText,
     IReadOnlySet<int> AddedLines,
     IReadOnlySet<int> RemovedLines,
-    IReadOnlyList<string?> OtherParentTexts);
+    IReadOnlyList<string?> OtherParentTexts)
+{
+    /// <summary>
+    /// The line sets are not git's: every new line is added (and every old line removed) because git's numbering of
+    /// the file is untrustworthy (rulings R22, R37, R43, R54).
+    /// </summary>
+    public bool TreatedAsAdded { get; init; }
+}
 
 internal sealed record PolicyInput(
     IReadOnlyList<PolicyFileInput> Files,
@@ -132,7 +139,7 @@ internal static partial class PolicyChecker
     private static void CheckSdkNames(FileContext context, List<PolicyViolation> violations)
     {
         var known = context.OldMarkers
-            .Where(m => m.Kind == SilencingKind.SdkReference && m.Condition is { Length: 0 })
+            .Where(m => m.Kind == SilencingKind.SdkReference && !m.OnImport && m.Condition is { Length: 0 })
             .Select(m => m.Text)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -150,7 +157,10 @@ internal static partial class PolicyChecker
                 || context.BroughtByOtherParent(p => context.OtherMarkers(p).Any(m =>
                     m.Kind == SilencingKind.SdkReference
                     && m.OnImport == marker.OnImport
-                    && string.Equals(m.Text, marker.Text, StringComparison.OrdinalIgnoreCase))))
+                    && (marker.OnImport
+                        ? string.Equals(m.Condition, marker.Condition, StringComparison.Ordinal)
+                            && string.Equals(m.Text, marker.Text, StringComparison.Ordinal)
+                        : m.Condition is { Length: 0 } && string.Equals(m.Text, marker.Text, StringComparison.OrdinalIgnoreCase)))))
             {
                 continue;
             }

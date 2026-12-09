@@ -136,14 +136,12 @@ an adversary. The CI gate in range mode (`--worktree --policy-range`) is the aut
   parent. The Claude Code guard blocks git plumbing; the CI range gate is the backstop.
 - Build logic injected by a `PackageReference` (a package's `build/*.targets`) is not inspected,
   and neither are MSBuild inputs such as `Directory.Build.rsp`. Imports and items with
-  extensions other than `.props`, `.targets`, `.projitems`, `.csproj` and `.csproj.user` are
-  policy violations.
+  extensions other than `.props`, `.targets` and `.projitems` are policy violations (an
+  imported project file is one too; ruling R49).
 - EF migration `*.Designer.cs` files carry an auto-generated header, so an agent commit of a
   migration is a policy violation; the human commits migrations.
 - The suppression-marker scanner of the policy is a superset of the engine's parser: an odd
   human-written marker can cause a false block, never a miss.
-- An imported `.csproj` or `.csproj.user` is measured from its own directory when checking
-  `Compile` path escapes.
 - `git diff` may refresh stat data of the index (no content, object id or mode change); inside
   the pre-commit hook git already holds `index.lock`.
 - In range mode the restore commands name HEAD, and a force-pushed range base becomes a notice,

@@ -99,7 +99,7 @@ honest-but-mistaken agent, not the authority: the commit gate (exit 3 on protect
 the gate off or hide findings (`--no-verify`, hook and config edits, git plumbing that writes
 commits or refs without hooks, new suppressions, the whole `.config/dotnet-tools.json`).
 - *Fail-closed.* Anything the guard cannot check is denied: parse limits, the 2 s time budget per
-  decision, the caps below, unreadable input, any internal error. Caps: input 8 MB, edited text
+  shell command (edit decisions are bounded by the caps only), the caps below, unreadable input, any internal error. Caps: input 8 MB, edited text
   32 MB, brace alternatives 64, nesting depth 16, listings, operands and script-block producers
   64 each, link segments 256.
 - *Protocol.* It always exits 0. A deny is the `hookSpecificOutput` JSON

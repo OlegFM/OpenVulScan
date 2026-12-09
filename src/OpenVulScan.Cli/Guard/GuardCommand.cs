@@ -81,5 +81,22 @@ internal sealed class GuardCommand : Command
     }
 
     // Null only when the file does not exist; any other failure propagates and the guard denies.
-    private static string? ReadFile(string path) => File.Exists(path) ? File.ReadAllText(path, s_utf8) : null;
+    private static string? ReadFile(string path) => ReadFile(path, EditGuard.MaxText);
+
+    // A file larger than the cap is uncheckable (denied) without being read: the size is taken from the file system first.
+    internal static string? ReadFile(string path, long maxBytes)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            return null;
+        }
+
+        if (info.Length > maxBytes)
+        {
+            throw new ShellUncheckableException("the existing file is too large for the guard to check");
+        }
+
+        return File.ReadAllText(path, s_utf8);
+    }
 }

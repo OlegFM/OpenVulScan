@@ -124,9 +124,19 @@ internal static class ClaudeCodeGuard
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
 #pragma warning disable CA1031 // The guard fails closed: whatever goes wrong, the tool call is denied.
-            return new GuardDecision(ex is JsonException ? Unreadable : $"guard could not check the tool call ({ex.GetType().Name})");
+            return new GuardDecision(
+                ex is JsonException ? Unreadable
+                : ex is GitException ? $"guard could not check the tool call (git: {OneLine(ex.Message)})"
+                : $"guard could not check the tool call ({ex.GetType().Name})");
 #pragma warning restore CA1031
         }
+    }
+
+    // A single trimmed line, at most 300 characters, for a deny reason.
+    private static string OneLine(string message)
+    {
+        var line = string.Join(' ', message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return line.Length > 300 ? line[..300] : line;
     }
 
     /// <summary>The JSON a PreToolUse hook prints to deny a tool call.</summary>

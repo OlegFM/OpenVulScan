@@ -13,7 +13,7 @@ internal static class EditGuard
     public const string Unreadable = "guard could not read the tool call";
 
     // Largest text the guard scans (characters); an edit that would produce more is denied.
-    private const long MaxText = 32 * 1024 * 1024;
+    internal const long MaxText = 32 * 1024 * 1024;
 
     private static readonly HashSet<SilencingKind> s_growthKinds =
     [
@@ -124,6 +124,14 @@ internal static class EditGuard
         // Relative to the root as the device-free path ("\\?\X:\repo\..." is "X:/repo/..."): the depth of a project file
         // decides whether its "..\" items leave the repository.
         var relative = Path.GetRelativePath(context.RepoRoot, GuardedPaths.NormalizeDevicePath(fullPath.Replace('\\', '/'))).Replace('\\', '/');
+        if (relative.StartsWith("../", StringComparison.Ordinal) || relative == ".." || Path.IsPathRooted(relative))
+        {
+            // The path as written does not sit under the root git reported (a symlinked component, another drive): its
+            // depth is unknown. The file name alone puts it at the root, where every "../" item leaves the repository
+            // (fail-closed: an added escaping Compile/Import is never mistaken for an in-repo one).
+            relative = Path.GetFileName(relative);
+        }
+
         return EvaluateMarkerChange(toolName, fullPath, relative, content, replacements, readFile);
     }
 
@@ -131,7 +139,13 @@ internal static class EditGuard
     private static GuardDecision? EvaluateMarkerChange(
         string toolName, string fullPath, string relative, string? content, List<Replacement> replacements, Func<string, string?> readFile)
     {
-        var before = Lf(readFile(fullPath) ?? string.Empty);
+        var existing = readFile(fullPath) ?? string.Empty;
+        if (existing.Length > MaxText)
+        {
+            return Deny(toolName, fullPath, "the existing file is too large for the guard to check");
+        }
+
+        var before = Lf(existing);
         string after;
         if (content is not null)
         {

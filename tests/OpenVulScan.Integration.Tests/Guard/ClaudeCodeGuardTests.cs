@@ -360,4 +360,19 @@ public sealed class ClaudeCodeGuardTests
             Directory.Delete(outside, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task GitFailureReasonCarriesTheMessageOnOneLine()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Bash", new { command = "git status" }, repo.Root);
+
+        var decision = await ClaudeCodeGuard.EvaluateAsync(
+            json, _ => throw new GitException("fatal: bad object\n  second line\n" + new string('x', 400)), CancellationToken.None);
+
+        Assert.NotNull(decision);
+        Assert.Contains("fatal: bad object second line", decision.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain('\n', decision.Reason);
+        Assert.True(decision.Reason.Length < 450, decision.Reason);
+    }
 }

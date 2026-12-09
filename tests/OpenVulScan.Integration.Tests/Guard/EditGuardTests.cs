@@ -567,4 +567,47 @@ public sealed class EditGuardTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void ProjectOutsideTheRootAsWrittenDoesNotHideAnEscapingItem()
+    {
+        // A symlinked component makes the path as written ("../real/src/App") differ from git's root; the depth of such a
+        // path is unknown, so an item climbing out must still be treated as leaving the repository.
+        var input = Input(new
+        {
+            file_path = Full("../real/src/App/App.csproj"),
+            content = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup><Compile Include=\"..\\..\\Outside.cs\" /></ItemGroup>\n</Project>\n",
+        });
+
+        Assert.NotNull(EditGuard.Evaluate("Write", input, s_context, _ => null));
+    }
+
+    [Fact]
+    public void UncheckableReadIsDeniedWithItsReason()
+    {
+        var input = Input(EditInput("src/A.cs", "var x = 1;", "var y = 1;"));
+
+        var decision = EditGuard.Evaluate(
+            "Edit", input, s_context, _ => throw new ShellUncheckableException("the existing file is too large for the guard to check"));
+
+        Assert.NotNull(decision);
+        Assert.Contains("too large", decision.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReadFileDeniesAnExistingFileBeyondTheCapWithoutReadingIt()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".cs");
+        File.WriteAllText(path, new string('a', 64));
+        try
+        {
+            Assert.Throws<ShellUncheckableException>(() => GuardCommand.ReadFile(path, 63));
+            Assert.Equal(new string('a', 64), GuardCommand.ReadFile(path, 64));
+            Assert.Null(GuardCommand.ReadFile(path + ".missing", 64));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

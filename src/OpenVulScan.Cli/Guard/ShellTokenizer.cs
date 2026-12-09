@@ -569,4 +569,4 @@ internal sealed class ShellUncheckableException : Exception
     {
     }
 }
-#pragma warning restore CA1064
+#pragma warning restore CA1064, CA1032

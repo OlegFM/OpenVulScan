@@ -35,11 +35,14 @@ All notable changes to this project are documented in this file. The format is b
   (`rm -ea 0`, `rm -ErrorAction: x`, `Rename-Item -NewName x`; a Rename-Item or Move-Item piped from
   `Get-ChildItem`/`Get-Item` always) is checked against the items `Get-ChildItem`/`Get-Item` list
   (path arrays, `-Filter`/`-Include` (`-fi` is `-Filter`), `-Recurse` with the leaf as the pattern
-  at every depth; more than 64 listings are uncheckable). So is a writer with `$_` in a path,
-  source or destination, in any statement of a `ForEach-Object` block (it is checked against every
-  `ForEach-Object` stage on the line, and with no such stage it is uncheckable), and a method or
-  member called on `$_` (`% { $_.Delete() }`, `% Delete`; past another producer only a
-  `FileSystemInfo` method that writes counts); any other producer, and a writer whose
+  at every depth; more than 64 listings are uncheckable). A writer with `$_` or `${_}`/`${PSItem}`
+  in a path, source or destination, in any statement of a `ForEach-Object` block or of any other
+  script-block stage (`?`, `where`, `sort`, `group`, `select`, `switch`), is checked against the
+  items of every producer on the line (`ForEach-Object` and those stages), and with no producer it
+  is uncheckable; more than 64 script-block stages are uncheckable. A `FileSystemInfo` write method
+  called on `$_` (`% { $_.Delete() }`, `% Delete`) is uncheckable; read-only members of the
+  `Get-ChildItem`/`Get-Item` items (`% { $_.Name }`, `$_.LastWriteTime.ToString()`) are allowed.
+  Any other producer, and a writer whose
   path is not a plain word (`Remove-Item ('global.json')`), is denied as uncheckable. `xargs`
   anywhere in the wrapper chain (`sudo xargs rm`) gets the piped words, and `xargs` into
   `sh -c`/`eval` is uncheckable whatever its flags. A brace expansion
@@ -119,6 +122,16 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **Commit gate in CI** — `ovs gate --worktree --policy-range <from>..<to>` no longer passes as
+  "not adopted" when the range deletes `.openvulscan.json`: the config at `<from>` is found, the
+  gate exits 2 ("config deleted in <range>") and lists the range's policy changes for review. The
+  gate always hands the loader an overlay (empty when nothing is staged and in `--worktree`), so a
+  failed MSBuild load is exit 2 instead of a silent partial analysis through the
+  `compile_commands.json` fallback; `ovs analyze` is unchanged.
+- **`ovs guard claude-code`** — an existing file larger than the 32 MB cap is denied as uncheckable
+  without being read; a project path that does not sit under the repository root as written (a
+  symlinked directory) is judged at the root, so an added escaping `Compile`/`Import` is never taken
+  for an in-repo one; the deny reason for a git failure carries git's message.
 - **Baseline commands fail safe** — any analysis fail (a missing reference, a rule that failed to
   start) makes `baseline create|update|prune|diff` exit 2 and leave the file untouched. Baseline
   paths must be repo-relative: rooted or `..` rows are rejected in v2 files and dropped in legacy
@@ -142,6 +155,10 @@ All notable changes to this project are documented in this file. The format is b
   form over a pre-declared local is excluded from leak tracking; handing a resource to another
   variable (`var s = r;`) counts as an ownership-transfer escape; query expressions count as
   capturing constructs.
+
+### Security
+
+- **MessagePack 3.1.9** — bumped from the vulnerable range (GHSA-qhrr-8q5h-9q3h).
 
 ### Notes
 

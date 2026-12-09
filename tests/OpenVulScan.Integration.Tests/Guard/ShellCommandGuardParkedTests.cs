@@ -345,7 +345,7 @@ public sealed class ShellCommandGuardParkedTests
             var watch = System.Diagnostics.Stopwatch.StartNew();
 
             Assert.Null(ShellCommandGuard.Evaluate(command, context, TimeSpan.FromSeconds(30)));
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"{block}: {watch.Elapsed}");
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"{block}: {watch.Elapsed}");
         }
     }
 

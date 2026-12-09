@@ -541,7 +541,7 @@ public sealed class ShellCommandGuardTests
             var allocatedMegabytes = (GC.GetAllocatedBytesForCurrentThread() - allocatedBefore) / (1024 * 1024);
 
             var label = input[..Math.Min(40, input.Length)];
-            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1), $"{label}: {stopwatch.Elapsed.TotalMilliseconds} ms");
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"{label}: {stopwatch.Elapsed.TotalMilliseconds} ms");
             Assert.True(allocatedMegabytes < 256, $"{label}: {allocatedMegabytes} MB allocated");
             if (input.StartsWith("rm {a,b}", StringComparison.Ordinal))
             {

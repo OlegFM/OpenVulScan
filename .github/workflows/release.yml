@@ -1,7 +1,11 @@
 name: Release
 
-# Publishes the 'ovs' dotnet tool (OpenVulScan.Cli) to nuget.org when a v* tag is pushed.
-# Needs the repository secret NUGET_API_KEY (a nuget.org key scoped to push OpenVulScan.Cli).
+# Publishes the 'ovs' dotnet tool (OpenVulScan.Cli) to nuget.org when a v<semver> tag on master is pushed.
+# Two jobs: 'build' runs the build, tests and tool smoke test with no credentials at all; 'publish' only
+# downloads the tested package and pushes it. Publishing uses nuget.org Trusted Publishing (GitHub OIDC ->
+# a one-hour, single-use API key), so no long-lived key is stored. Setup (once):
+#   - GitHub: environment 'nuget' with a required reviewer and the secret NUGET_USER (nuget.org profile name);
+#   - nuget.org: a Trusted Publishing policy for this repository, workflow file 'release.yml', environment 'nuget'.
 
 permissions:
   contents: read
@@ -15,9 +19,11 @@ on:
     tags: ['v*']
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
 
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
@@ -31,7 +37,8 @@ jobs:
           persist-credentials: false
 
       - name: Check the tag
-        # Releases are cut from master only; the version comes from the tag (v1.2.3 or v1.2.3-preview.1).
+        id: tag
+        # The version comes from the tag (v1.2.3 or v1.2.3-preview.1); releases are cut from master.
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -40,6 +47,7 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" origin/master \
             || { echo "tag '$GITHUB_REF_NAME' does not point to a commit on master" >&2; exit 1; }
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
@@ -58,11 +66,49 @@ jobs:
       - name: Pack, install and run the ovs tool
         run: sh eng/smoke-tool.sh "$VERSION"
 
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: nupkg
+          path: artifacts/pkg/OpenVulScan.Cli.${{ env.VERSION }}.nupkg
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: nuget
+    permissions:
+      id-token: write
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      VERSION: ${{ needs.build.outputs.version }}
+
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: nupkg
+          path: pkg
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: NuGet login (OIDC -> short-lived API key)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       - name: Push to nuget.org
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: >
-          dotnet nuget push "artifacts/pkg/OpenVulScan.Cli.$VERSION.nupkg"
+          dotnet nuget push "pkg/OpenVulScan.Cli.$VERSION.nupkg"
           --api-key "$NUGET_API_KEY"
           --source https://api.nuget.org/v3/index.json
           --skip-duplicate

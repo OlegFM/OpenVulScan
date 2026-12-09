@@ -113,8 +113,9 @@ All notable changes to this project are documented in this file. The format is b
   `dotnet ovs gate`; `ovs --version` prints exactly the package version. `eng/smoke-tool.sh` packs,
   installs and runs it, and the `tool-smoke` CI job runs that script.
 - **Release workflow** (`.github/workflows/release.yml`) — pushing a `v<semver>` tag that points to
-  a commit on `master` builds, tests, runs the tool smoke test with the tag's version and pushes
-  `OpenVulScan.Cli` to nuget.org (repository secret `NUGET_API_KEY`).
+  a commit on `master` builds, tests and runs the tool smoke test with the tag's version in a job
+  without credentials, then a `publish` job in the `nuget` environment (required reviewer) pushes
+  that package to nuget.org via Trusted Publishing (GitHub OIDC, one-hour key; no stored API key).
 
 ### Changed
 

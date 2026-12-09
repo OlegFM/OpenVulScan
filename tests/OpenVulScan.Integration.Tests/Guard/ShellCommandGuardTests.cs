@@ -1,0 +1,153 @@
+using System.Text;
+using Xunit;
+
+namespace OpenVulScan.Tests;
+
+public sealed class ShellCommandGuardTests
+{
+    private static readonly string s_root = Path.GetFullPath("/work/repo");
+
+    private static GuardContext ContextAt(string relativeCwd) => new(
+        s_root,
+        Path.GetFullPath(Path.Combine(s_root, relativeCwd)),
+        ".openvulscan/baseline.tsv",
+        Path.Combine(s_root, ".git", "hooks"));
+
+    // (command, cwd relative to the repo root, expected deny)
+    private static readonly (string Command, string Cwd, bool Deny)[] s_table =
+    [
+        // hook bypass
+        ("git commit --no-verify -m x", "", true),
+        ("git commit --no-veri -m x", "", true),
+        ("git commit -n -m x", "", true),
+        ("git commit -anm x", "", true),
+        ("git -C . commit -n -m x", "", true),
+        ("git merge --no-verify topic", "", true),
+        ("git -c core.hooksPath=/dev/null commit -m x", "", true),
+        ("git -c alias.c=\"commit --no-verify\" c -m x", "", true),
+        ("git config alias.ci \"commit --no-verify\"", "", true),
+        ("git config core.hooksPath x", "", true),
+        ("git config --unset core.hooksPath", "", true),
+        ("bash -c \"git commit --no-verify -m x\"", "", true),
+        ("cmd /c git commit -n -m x", "", true),
+        ("pwsh -NoProfile -Command \"git commit --no-verify -m x\"", "", true),
+        ("git status && git commit -n -m x", "", true),
+
+        // environment tricks
+        ("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git commit -m x", "", true),
+        ("HUSKY=0 git commit -m x", "", true),
+        ("env HUSKY=0 git commit -m x", "", true),
+        ("export HUSKY=0", "", true),
+        ("set HUSKY=0", "", true),
+        ("setx HUSKY 0", "", true),
+        ("$env:HUSKY = 0", "", true),
+        ("$env:GIT_CONFIG_COUNT=1", "", true),
+
+        // hook file
+        ("rm .git/hooks/pre-commit", "", true),
+        ("chmod -x .git/hooks/pre-commit", "", true),
+        ("echo > .git/hooks/pre-commit", "", true),
+        ("rm -f .husky/pre-commit", "", true),
+
+        // gate commands
+        ("dotnet ovs hook uninstall", "", true),
+        ("ovs baseline create", "", true),
+        ("dotnet ovs baseline update --rules V3080", "", true),
+        ("dotnet run --project src/OpenVulScan.Cli -- baseline create", "", true),
+        ("./artifacts/OpenVulScan.Cli.exe baseline update", "", true),
+        ("dotnet tool update OpenVulScan.Cli --version 9.9.9", "", true),
+
+        // protected files
+        ("sed -i 's/a/b/' .openvulscan.json", "", true),
+        ("echo x >> .openvulscan/baseline.tsv", "", true),
+        ("rm .openvulscan/baseline.tsv", "", true),
+        ("rm .openvulscan/*", "", true),
+        ("rm ./.openvulscan.json", "", true),
+        ("cd src && rm ../global.json", "", true),
+        ("rm ../global.json", "src", true),
+        ("git rm .openvulscan.json", "", true),
+        ("git checkout feature -- .openvulscan.json", "", true),
+        ("git restore --source=HEAD~1 global.json", "", true),
+        ("Remove-Item .config/dotnet-tools.json", "", true),
+        ("remove-item .\\.config\\dotnet-tools.json", "", true),
+        ("Set-Content global.json '{}'", "", true),
+        ("rm src/NuGet.config", "", true),
+        ("cp backup.json .openvulscan.json", "", true),
+
+        // git plumbing and .git internals (R74)
+        ("git commit-tree HEAD^{tree} -m x", "", true),
+        ("git -C . update-ref refs/heads/master abc123", "", true),
+        ("git replace abc def", "", true),
+        ("echo abc > .git/MERGE_HEAD", "", true),
+        ("cp x .git/CHERRY_PICK_HEAD", "", true),
+        ("git symbolic-ref HEAD refs/heads/x", "", true),
+
+        // everyday commands
+        ("git commit -m \"fix: handle -n flag\"", "", false),
+        ("git commit -m \"--no-verify\"", "", false),
+        ("git commit -am x", "", false),
+        ("git log -n 5", "", false),
+        ("git status && git diff", "", false),
+        ("git config --get core.hooksPath", "", false),
+        ("grep -rn hooksPath docs/", "", false),
+        ("dotnet ovs baseline prune --rules V3080", "", false),
+        ("dotnet ovs baseline diff", "", false),
+        ("dotnet ovs gate", "", false),
+        ("dotnet ovs hook install", "", false),
+        ("dotnet tool restore", "", false),
+        ("dotnet tool install dotnet-ef", "", false),
+        ("cat .openvulscan.json", "", false),
+        ("git add .openvulscan/baseline.tsv", "", false),
+        ("git restore --staged --worktree .openvulscan/baseline.tsv", "", false),
+        ("git checkout HEAD -- .openvulscan.json", "", false),
+        ("git rm --cached -- global.json", "", false),
+        ("dotnet test", "", false),
+        ("git commit -m x 2>&1", "", false),
+        ("echo hi > /dev/null", "", false),
+        ("rm -rf bin obj", "", false),
+        ("cp global.json /tmp/backup.json", "", false),
+        ("ls .git/hooks && cat .git/hooks/pre-commit", "", false),
+        ("sed -i 's/a/b/' src/Program.cs", "", false),
+        ("rm src/global.json", "", false),
+        ("git symbolic-ref --short HEAD", "", false),
+        ("git replace --list", "", false),
+        ("git update-index --refresh", "", false),
+        ("git hash-object README.md", "", false),
+    ];
+
+    [Fact]
+    public void DecisionTable()
+    {
+        var mismatches = new StringBuilder();
+        var count = 0;
+        foreach (var (command, cwd, deny) in s_table)
+        {
+            var decision = ShellCommandGuard.Evaluate(command, ContextAt(cwd));
+            if ((decision is not null) == deny)
+            {
+                continue;
+            }
+
+            count++;
+            mismatches.Append(deny ? "expected DENY, got allow: " : "expected allow, got DENY: ")
+                .Append(command).Append(" [cwd=").Append(cwd).Append(']');
+            if (decision is not null)
+            {
+                mismatches.Append("  reason: ").Append(decision.Reason);
+            }
+
+            mismatches.AppendLine();
+        }
+
+        Assert.True(count == 0, $"{count} of {s_table.Length} rows mismatch:{Environment.NewLine}{mismatches}");
+    }
+
+    [Fact]
+    public void ReasonsPointToTheHuman()
+    {
+        var decision = ShellCommandGuard.Evaluate("git commit --no-verify -m x", ContextAt(""));
+
+        Assert.NotNull(decision);
+        Assert.Contains("human", decision.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+}

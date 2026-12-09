@@ -65,15 +65,35 @@ internal static class ClaudeCodeGuard
                 return null;
             }
 
-            var real = GuardedPaths.ResolveLinks(fullPath.Replace('\\', '/'));
+            var canonical = GuardedPaths.NormalizeDevicePath(fullPath.Replace('\\', '/'));
+            var real = GuardedPaths.IsNetworkPath(canonical) ? canonical : GuardedPaths.ResolveLinks(canonical);
             var fileStart = NearestExistingDirectory(real);
             var fileContext = fileStart is null ? null : await CreateContextAsync(fileStart, workingDirectory, readFile, ct).ConfigureAwait(false);
-            var cwdContext = !GuardedPaths.IsNetworkPath(workingDirectory) && Directory.Exists(workingDirectory)
-                ? await CreateContextAsync(workingDirectory, workingDirectory, readFile, ct).ConfigureAwait(false)
-                : null;
+            var fileDecision = fileContext is null ? null : EditGuard.Evaluate(toolName, input, fileContext, readFile);
+            if (fileDecision is not null)
+            {
+                return fileDecision;
+            }
 
-            var decision = fileContext is null ? null : EditGuard.Evaluate(toolName, input, fileContext, readFile);
-            return decision ?? (cwdContext is null ? null : EditGuard.Evaluate(toolName, input, cwdContext, readFile));
+            // The working directory's repository only adds its guarded paths (its hooks directory may lie outside the work
+            // tree); its silencing rules apply to files of that repository, which the first pass covered.
+            if (GuardedPaths.IsNetworkPath(workingDirectory) || !Directory.Exists(workingDirectory))
+            {
+                return null;
+            }
+
+            var cwdContext = await CreateContextAsync(workingDirectory, workingDirectory, readFile, ct).ConfigureAwait(false);
+            if (cwdContext is null || (fileContext is not null
+                && string.Equals(fileContext.RepoRoot, cwdContext.RepoRoot, StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+
+            return GuardedPaths.IsGuarded(fullPath, cwdContext)
+                ? new GuardDecision(
+                    $"{toolName} of '{fullPath}' is not allowed: the gate's configuration, baseline and hooks are changed by a human only. "
+                    + "Stop and report this to the human.")
+                : null;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

@@ -301,6 +301,65 @@ public sealed class EditGuardTests
     }
 
     [Fact]
+    public void WindowsDevicePrefixesAndAdminSharesAreDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var rest = s_root[3..];
+        foreach (var path in new[]
+        {
+            @"\\?\" + s_root + @"\global.json",
+            @"\\.\" + s_root + @"\.openvulscan.json",
+            @"\\localhost\" + s_root[0] + "$\\" + rest + @"\global.json",
+        })
+        {
+            Assert.NotNull(EditGuard.Evaluate("Write", Input(new { file_path = path, content = "{}" }), s_context, _ => null));
+        }
+    }
+
+    [Fact]
+    public void WindowsIndexAllocationStreamOfRootWithShortNameIsDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var root = Path.Combine(Path.GetTempPath(), "ovs-ia-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "GLOBAL~1.JSO"), "{}");
+            var context = new GuardContext(root, root, ".openvulscan/baseline.tsv", Path.Combine(root, ".git", "hooks"));
+            var input = Input(new { file_path = root + @"::$INDEX_ALLOCATION\GLOBAL~1.JSO", content = "{}" });
+
+            Assert.NotNull(EditGuard.Evaluate("Write", input, context, _ => null));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WindowsShortNameAliasOfHooksDirectoryIsDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var main = Path.GetFullPath("/main");
+        var context = new GuardContext(s_root, s_root, ".openvulscan/baseline.tsv", Path.Combine(main, ".git", "hooks"));
+        var input = Input(new { file_path = main[..3] + @"MAIN~1\.git\hooks\pre-push", content = "x" });
+
+        Assert.NotNull(EditGuard.Evaluate("Write", input, context, _ => null));
+    }
+
+    [Fact]
     public void WindowsEnvDriveLikeNameIsNotAStreamDeny()
     {
         var input = Input(new { file_path = "Env:FOO", content = "x" });

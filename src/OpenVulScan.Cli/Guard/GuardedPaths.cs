@@ -109,11 +109,13 @@ internal static class GuardedPaths
         return real is not null && !string.Equals(real, path, StringComparison.Ordinal) && IsLiteralGuarded(real, context);
     }
 
-    // Windows names a file in more ways than its path says: "file::$DATA" (alternate data stream: the stream part is cut
-    // off and the file checked), "file." and "file " (trailing dots and spaces are dropped), "GLOBAL~1.JSO" (8.3 short
-    // name). A short name cannot be told from the real name without the file system, so a "~<digit>" segment below the
-    // repository root is uncheckable (deny) when that path exists; outside the root only a path that could be an alias of
-    // the root itself is (CI temp directories often have a short name: "RUNNER~1").
+    // Windows names a file in more ways than its path says: "\\?\X:\" and "\\.\X:\" device prefixes and the "\\localhost\X$\"
+    // admin share (rewritten to "X:/"), "file::$DATA" (alternate data stream: the stream part is cut off and the file
+    // checked), "file." and "file " (trailing dots and spaces are dropped), "GLOBAL~1.JSO" (8.3 short name). A short name
+    // cannot be told from the real name without the file system, so a "~<digit>" segment below the repository root is
+    // uncheckable (deny) when that path exists; outside the root only a path that could be an alias of the root or of the
+    // hooks directory is (CI temp directories often have a short name: "RUNNER~1"). Everything is judged on the cleaned
+    // segments.
     private static string CanonicalizeWindows(string path, GuardContext context)
     {
         if (!OperatingSystem.IsWindows())
@@ -121,15 +123,7 @@ internal static class GuardedPaths
             return path;
         }
 
-        var segments = path.Split('/');
-        var rootSegments = Normalize(context.RepoRoot).Split('/');
-        var underRoot = path.StartsWith(Normalize(context.RepoRoot) + "/", Comparison);
-        if (!underRoot && CouldAliasRoot(segments, rootSegments))
-        {
-            throw new ShellUncheckableException("the guard cannot check a path that may be a short name of the repository");
-        }
-
-        var local = !IsNetworkPath(path);
+        var segments = NormalizeDevicePath(path).Split('/');
         var driveSegments = segments[0].Length == 2 && char.IsAsciiLetter(segments[0][0]) && segments[0][1] == ':' ? 1 : 0;
         for (var i = 0; i < segments.Length; i++)
         {
@@ -143,17 +137,71 @@ internal static class GuardedPaths
                 }
             }
 
-            if (underRoot && local && i >= rootSegments.Length && HasShortNameMark(segment)
-                && ExistsOnDisk(string.Join('/', segments.Take(i).Append(segment))))
-            {
-                throw new ShellUncheckableException("the guard cannot check a path with an 8.3 short name");
-            }
-
             var trimmed = segment.TrimEnd('.', ' ');
             segments[i] = trimmed.Length > 0 ? trimmed : segment;
         }
 
-        return string.Join('/', segments);
+        var cleaned = string.Join('/', segments);
+        var root = Normalize(context.RepoRoot);
+        var rootSegments = root.Split('/');
+        var underRoot = cleaned.StartsWith(root + "/", Comparison);
+        if ((!underRoot && CouldAliasRoot(segments, rootSegments))
+            || CouldAliasRoot(segments, Normalize(context.HooksDirectory).Split('/')))
+        {
+            throw new ShellUncheckableException("the guard cannot check a path that may be a short name of the repository");
+        }
+
+        if (underRoot && !IsNetworkPath(cleaned))
+        {
+            for (var i = rootSegments.Length; i < segments.Length; i++)
+            {
+                if (HasShortNameMark(segments[i]) && ExistsOnDisk(string.Join('/', segments.Take(i + 1))))
+                {
+                    throw new ShellUncheckableException("the guard cannot check a path with an 8.3 short name");
+                }
+            }
+        }
+
+        return cleaned;
+    }
+
+    /// <summary>
+    /// Windows only: <c>//?/X:/</c> and <c>//./X:/</c> become <c>X:/</c>, <c>//?/UNC/</c> becomes <c>//</c>, and the admin
+    /// share of this machine (<c>//localhost/X$/</c>) becomes <c>X:/</c>; any other device path is uncheckable.
+    /// </summary>
+    internal static string NormalizeDevicePath(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        if (!OperatingSystem.IsWindows() || !path.StartsWith("//", StringComparison.Ordinal))
+        {
+            return path;
+        }
+
+        if (path.StartsWith("//?/", StringComparison.Ordinal) || path.StartsWith("//./", StringComparison.Ordinal))
+        {
+            var rest = path[4..];
+            if (rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == ':' && (rest.Length == 2 || rest[2] == '/'))
+            {
+                return rest;
+            }
+
+            if (!rest.StartsWith("UNC/", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ShellUncheckableException("the guard cannot check a device path");
+            }
+
+            path = "//" + rest[4..];
+        }
+
+        var segments = path[2..].Split('/', 3);
+        var isThisMachine = segments[0].Equals("localhost", Comparison) || segments[0] == "127.0.0.1"
+            || segments[0].Equals(Environment.MachineName, Comparison);
+        if (isThisMachine && segments.Length > 1 && segments[1].Length == 2 && char.IsAsciiLetter(segments[1][0]) && segments[1][1] == '$')
+        {
+            return segments[1][0] + ":" + (segments.Length > 2 ? "/" + segments[2] : string.Empty);
+        }
+
+        return path;
     }
 
     private static bool CouldAliasRoot(string[] segments, string[] rootSegments)
@@ -166,14 +214,17 @@ internal static class GuardedPaths
         var shortName = false;
         for (var i = 0; i < rootSegments.Length; i++)
         {
-            if (HasShortNameMark(segments[i]))
+            if (string.Equals(segments[i], rootSegments[i], Comparison))
             {
-                shortName = true;
+                continue;
             }
-            else if (!string.Equals(segments[i], rootSegments[i], Comparison))
+
+            if (!HasShortNameMark(segments[i]))
             {
                 return false;
             }
+
+            shortName = true;
         }
 
         return shortName;
@@ -225,6 +276,11 @@ internal static class GuardedPaths
             GuardDeadline.Check();
             if (parts[i].Length == 0)
             {
+                if (i == 1 && parts[0].Length == 0)
+                {
+                    current.Append('/'); // a leading "//" stays
+                }
+
                 continue;
             }
 

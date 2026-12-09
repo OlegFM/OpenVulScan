@@ -431,6 +431,27 @@ public sealed class ShellCommandGuardTests
     }
 
     [Fact]
+    public void WindowsDevicePrefixesAndAdminSharesAreDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var rest = s_root[3..];
+        foreach (var path in new[]
+        {
+            @"\\?\" + s_root + @"\global.json",
+            @"\\.\" + s_root + @"\.openvulscan.json",
+            @"\\localhost\" + s_root[0] + "$\\" + rest + @"\global.json",
+            @"\\?\UNC\localhost\" + s_root[0] + "$\\" + rest + @"\global.json",
+        })
+        {
+            Assert.True(ShellCommandGuard.Evaluate($"Set-Content -LiteralPath '{path}' x", ContextAt(string.Empty)) is not null, path);
+        }
+    }
+
+    [Fact]
     public void ShortNameAliasOfTheRepositoryRootIsDenied()
     {
         if (!OperatingSystem.IsWindows())

@@ -229,7 +229,7 @@ public sealed class ClaudeCodeGuardTests
                 return; // symlink creation not permitted here
             }
 
-            var json = Hook("Write", new { file_path = link, content = "{}" }, repo.Root);
+            var json = Hook("Write", new { file_path = link, content = "{}" }, Path.GetTempPath());
 
             Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
         }
@@ -246,5 +246,37 @@ public sealed class ClaudeCodeGuardTests
         var json = "\uFEFF" + Hook("Bash", new { command = "git commit --no-verify -m x" }, repo.Root);
 
         Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task DevicePrefixPathOfConfigIsDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var repo = await AdoptedRepoAsync();
+        var json = Hook("Write", new { file_path = @"\\?\" + repo.Root.Replace('/', '\\') + @"\.openvulscan.json", content = "{}" }, repo.Root);
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task SilencingEditOutsideAnyRepoIsAllowedEvenWithCwdInAdoptedRepo()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var outside = Path.Combine(Path.GetTempPath(), "ovs-free-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        try
+        {
+            var json = Hook("Write", new { file_path = Path.Combine(outside, "A.cs"), content = "// ovs:disable V3080\nclass A { }\n" }, repo.Root);
+
+            Assert.Null(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
     }
 }

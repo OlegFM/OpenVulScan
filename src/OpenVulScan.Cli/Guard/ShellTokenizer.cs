@@ -26,6 +26,12 @@ internal static class ShellTokenizer
     };
 
     private static readonly HashSet<string> s_posixShells = new(StringComparer.OrdinalIgnoreCase) { "sh", "bash", "zsh", "dash" };
+    // Programs that execute what they read on stdin.
+    private static readonly HashSet<string> s_scriptReaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sh", "bash", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd", "eval", "source", ".",
+    };
+
     private static readonly HashSet<string> s_powerShells = new(StringComparer.OrdinalIgnoreCase) { "pwsh", "powershell" };
 
     public static IReadOnlyList<IReadOnlyList<string>> SplitCommands(string commandLine)
@@ -85,14 +91,33 @@ internal static class ShellTokenizer
         return i;
     }
 
-    // Options (with a numeric value after a one-letter option) and, for timeout, the duration.
+    // One-letter options of each wrapper that take the next word as their value; long options take it unless glued with '='.
+    private static readonly Dictionary<string, string> s_wrapperValueOptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["sudo"] = "ughpCDRTU",
+        ["timeout"] = "sk",
+        ["nice"] = "n",
+        ["xargs"] = "nILPsEd",
+        ["env"] = "uCS",
+    };
+
+    private static readonly HashSet<string> s_longValueOptions = new(StringComparer.Ordinal)
+    {
+        "--user", "--group", "--host", "--signal", "--kill-after", "--adjustment", "--unset", "--chdir",
+    };
+
+    // Options with their values and, for timeout, the duration.
     private static int SkipWrapperArguments(IReadOnlyList<string> words, int index, string wrapper)
     {
+        var valueOptions = s_wrapperValueOptions.GetValueOrDefault(wrapper, string.Empty);
         var i = index;
         while (i < words.Count && words[i].StartsWith('-'))
         {
             var option = words[i++];
-            if (option.Length == 2 && i < words.Count && (char.IsAsciiDigit(words[i][0]) || words[i] == "{}"))
+            var takesValue = option.Length == 2 && option[1] != '-'
+                ? valueOptions.Contains(option[1], StringComparison.Ordinal)
+                : s_longValueOptions.Contains(option);
+            if (takesValue && i < words.Count)
             {
                 i++;
             }
@@ -163,7 +188,7 @@ internal static class ShellTokenizer
     {
         private readonly List<string> _words = [];
         private readonly StringBuilder _word = new();
-        private readonly List<(string Delimiter, bool StripTabs)> _heredocs = [];
+        private readonly List<Heredoc> _heredocs = [];
         private bool _inWord;
         private string[]? _pipeSource;
 
@@ -453,10 +478,12 @@ internal static class ShellTokenizer
             }
 
             var delimiter = new StringBuilder();
+            var quoted = false;
             while (Position < text.Length && !s_wordEnd.Contains(text[Position]))
             {
                 if (text[Position] is '\'' or '"')
                 {
+                    quoted = true;
                     var quote = text[Position++];
                     while (Position < text.Length && text[Position] != quote)
                     {
@@ -467,31 +494,78 @@ internal static class ShellTokenizer
                 {
                     delimiter.Append(text[Position]);
                 }
+                else
+                {
+                    quoted = true;
+                }
 
                 Position++;
             }
 
-            _heredocs.Add((delimiter.ToString(), stripTabs));
+            // A shell reading the body runs it; with an unquoted delimiter the shell expands $(...) and backticks in it.
+            var program = FindProgram(_words);
+            var isScript = program < _words.Count && s_scriptReaders.Contains(ProgramName(_words[program]));
+            _heredocs.Add(new Heredoc(delimiter.ToString(), stripTabs, Expands: !quoted, isScript));
         }
 
+        // The body is data, except where a shell runs it or the delimiter is unquoted (then only its substitutions run).
         private void SkipHeredocBodies()
         {
-            foreach (var (delimiter, stripTabs) in _heredocs)
+            foreach (var heredoc in _heredocs)
             {
+                var body = new StringBuilder();
                 while (Position < text.Length)
                 {
                     var lineEnd = text.IndexOf('\n', Position);
                     var line = lineEnd < 0 ? text[Position..] : text[Position..lineEnd];
                     Position = lineEnd < 0 ? text.Length : lineEnd + 1;
                     line = line.TrimEnd('\r');
-                    if ((stripTabs ? line.TrimStart('\t') : line) == delimiter)
+                    if ((heredoc.StripTabs ? line.TrimStart('\t') : line) == heredoc.Delimiter)
                     {
                         break;
                     }
+
+                    body.Append(line).Append('\n');
+                }
+
+                var nested = new Scanner(body.ToString(), commands, depth);
+                if (heredoc.IsScript)
+                {
+                    nested.ScanCommands(untilCloseParen: false);
+                }
+                else if (heredoc.Expands)
+                {
+                    nested.ScanSubstitutions();
                 }
             }
 
             _heredocs.Clear();
         }
+
+        // Only $(...) and backticks of text that is otherwise data.
+        private void ScanSubstitutions()
+        {
+            while (Position < text.Length)
+            {
+                if (text[Position] == '\\')
+                {
+                    Position += 2;
+                }
+                else if (text[Position] == '$' && Peek(1) == '(')
+                {
+                    ReadSubstitution();
+                }
+                else if (text[Position] == '`')
+                {
+                    ReadBackticks();
+                }
+                else
+                {
+                    Position++;
+                }
+            }
+        }
+
+        private readonly record struct Heredoc(string Delimiter, bool StripTabs, bool Expands, bool IsScript);
     }
 }

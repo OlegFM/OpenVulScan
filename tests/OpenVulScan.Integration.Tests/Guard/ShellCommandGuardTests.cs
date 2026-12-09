@@ -108,6 +108,17 @@ public sealed class ShellCommandGuardTests
         ("git commit -uno -m x", "", false),
         ("dnx OpenVulScan.Cli baseline create", "", true),
 
+        // fix round 2 (R77)
+        ("bash <<EOF\ngit commit --no-verify -m x\nEOF", "", true),
+        ("sh <<'EOF'\nrm .openvulscan.json\nEOF", "", true),
+        ("cat <<EOF\n$(git commit -n -m x)\nEOF", "", true),
+        ("cat <<'EOF'\n$(git commit -n -m x)\nEOF", "", false),
+        ("sudo -u bob git commit -n -m x", "", true),
+        ("timeout -s KILL 60 git commit --no-verify -m x", "", true),
+        ("nice -n 10 rm global.json", "", true),
+        ("echo .openvulscan.json |\nxargs rm", "", true),
+        ("echo ok &&\ngit commit -n -m x", "", true),
+
         // everyday commands
         ("git commit -m \"fix: handle -n flag\"", "", false),
         ("git commit -m \"--no-verify\"", "", false),
@@ -166,6 +177,36 @@ public sealed class ShellCommandGuardTests
         }
 
         Assert.True(count == 0, $"{count} of {s_table.Length} rows mismatch:{Environment.NewLine}{mismatches}");
+    }
+
+    [Fact]
+    public void SymlinkToProtectedFileIsGuarded()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "ovs-guard-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            // macOS temp lives behind a symlink; compare real paths.
+            var root = Directory.ResolveLinkTarget(temp, returnFinalTarget: true)?.FullName ?? temp;
+            File.WriteAllText(Path.Combine(root, ".openvulscan.json"), "{}");
+            try
+            {
+                File.CreateSymbolicLink(Path.Combine(root, "link.json"), Path.Combine(root, ".openvulscan.json"));
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                return; // Windows without the symlink privilege; Linux/macOS CI exercises this.
+            }
+
+            var context = new GuardContext(root, root, ".openvulscan/baseline.tsv", Path.Combine(root, ".git", "hooks"));
+
+            Assert.NotNull(ShellCommandGuard.Evaluate("rm link.json", context));
+            Assert.Null(ShellCommandGuard.Evaluate("rm other.json", context));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
     }
 
     [Fact]

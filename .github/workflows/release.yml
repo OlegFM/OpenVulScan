@@ -1,0 +1,68 @@
+name: Release
+
+# Publishes the 'ovs' dotnet tool (OpenVulScan.Cli) to nuget.org when a v* tag is pushed.
+# Needs the repository secret NUGET_API_KEY (a nuget.org key scoped to push OpenVulScan.Cli).
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tag
+        # Releases are cut from master only; the version comes from the tag (v1.2.3 or v1.2.3-preview.1).
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            || { echo "tag '$GITHUB_REF_NAME' is not v<semver>" >&2; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master \
+            || { echo "tag '$GITHUB_REF_NAME' does not point to a commit on master" >&2; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test --configuration Release --no-build
+
+      - name: Pack, install and run the ovs tool
+        run: sh eng/smoke-tool.sh "$VERSION"
+
+      - name: Push to nuget.org
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: >
+          dotnet nuget push "artifacts/pkg/OpenVulScan.Cli.$VERSION.nupkg"
+          --api-key "$NUGET_API_KEY"
+          --source https://api.nuget.org/v3/index.json
+          --skip-duplicate

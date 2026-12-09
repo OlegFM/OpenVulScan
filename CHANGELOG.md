@@ -112,6 +112,9 @@ All notable changes to this project are documented in this file. The format is b
   Apache-2.0, `LICENSE` added), so repositories can pin it in `.config/dotnet-tools.json` and run
   `dotnet ovs gate`; `ovs --version` prints exactly the package version. `eng/smoke-tool.sh` packs,
   installs and runs it, and the `tool-smoke` CI job runs that script.
+- **Release workflow** (`.github/workflows/release.yml`) — pushing a `v<semver>` tag that points to
+  a commit on `master` builds, tests, runs the tool smoke test with the tag's version and pushes
+  `OpenVulScan.Cli` to nuget.org (repository secret `NUGET_API_KEY`).
 
 ### Changed
 

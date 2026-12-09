@@ -41,6 +41,7 @@ public class BaselineRepoRelativeTests
 
         try
         {
+            await ProjectRestore.RunAsync(app, projectPath);
             Assert.Equal(0, await RunAsync(BaselineOperation.Create, repo, projectPath, baselinePath, []));
 
             var entries = BaselineFile.Read(baselinePath).Entries;
@@ -81,6 +82,7 @@ public class BaselineRepoRelativeTests
 
         try
         {
+            await ProjectRestore.RunAsync(app, projectPath);
             Assert.Equal(0, await RunAsync(BaselineOperation.Update, repo, projectPath, baselinePath, ["V3001"]));
 
             var document = BaselineFile.Read(baselinePath);

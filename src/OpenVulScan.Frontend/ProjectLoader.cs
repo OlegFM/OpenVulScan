@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
+using System.Xml.Linq;
 using Microsoft.Build.Locator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
@@ -60,7 +62,10 @@ public class ProjectLoader
             }
 
             var diagnostics = compilation.GetDiagnostics(ct).ToList();
-            var loadedProject = new LoadedProject(project.Name, project.FilePath!, compilation, diagnostics, workspaceDiagnostics);
+            var loadedProject = new LoadedProject(project.Name, project.FilePath!, compilation, diagnostics, workspaceDiagnostics)
+            {
+                MissingAssetsFile = IsUnrestored(project),
+            };
 
             if (HasMissingSdk(workspaceDiagnostics))
             {
@@ -132,7 +137,10 @@ public class ProjectLoader
                 }
 
                 var diagnostics = compilation.GetDiagnostics(ct).ToList();
-                loadedProject = new LoadedProject(project.Name, project.FilePath!, compilation, diagnostics, workspaceDiagnostics);
+                loadedProject = new LoadedProject(project.Name, project.FilePath!, compilation, diagnostics, workspaceDiagnostics)
+                {
+                    MissingAssetsFile = IsUnrestored(project),
+                };
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -259,6 +267,63 @@ public class ProjectLoader
 
     private static StringComparer PathComparer =>
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    /// <summary>
+    /// An SDK-style project with no <c>project.assets.json</c> in the directory of its intermediate assembly or an
+    /// ancestor of it, up to (not including) the project directory or one of its ancestors: <c>obj/Debug/net10.0</c>,
+    /// <c>obj/Debug</c>, <c>obj</c> in the standard layout; <c>artifacts/obj/&lt;project&gt;/debug</c>,
+    /// <c>artifacts/obj/&lt;project&gt;</c>, <c>artifacts/obj</c>, <c>artifacts</c> in the artifacts layout. A
+    /// design-time build skips package resolution without that file, so the project loads without its packages.
+    /// </summary>
+    private static bool IsUnrestored(Project project)
+    {
+        var assemblyPath = project.CompilationOutputInfo.AssemblyPath;
+        if (assemblyPath is null || project.FilePath is null || !IsSdkStyle(project.FilePath))
+        {
+            return false;
+        }
+
+        var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(project.FilePath))!;
+        for (var directory = Directory.GetParent(Path.GetFullPath(assemblyPath));
+             directory is not null && !IsSelfOrAncestor(directory.FullName, projectDirectory);
+             directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "project.assets.json")))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSelfOrAncestor(string directory, string of)
+    {
+        var prefix = Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar;
+        return string.Equals(Path.TrimEndingDirectorySeparator(directory), Path.TrimEndingDirectorySeparator(of), PathComparison)
+            || of.StartsWith(prefix, PathComparison);
+    }
+
+    /// <summary>The root has an <c>Sdk</c> attribute or an <c>&lt;Sdk&gt;</c> child, or an <c>&lt;Import Sdk="…"&gt;</c> exists.</summary>
+    private static bool IsSdkStyle(string projectFile)
+    {
+        try
+        {
+            var root = XDocument.Load(projectFile).Root;
+            return root is not null
+                && (root.Attribute("Sdk") is not null
+                    || root.Elements().Any(e => e.Name.LocalName == "Sdk")
+                    || root.Descendants().Any(e => e.Name.LocalName == "Import" && e.Attribute("Sdk") is not null));
+        }
+        catch (Exception ex) when (ex is XmlException or IOException or UnauthorizedAccessException)
+        {
+            // MSBuild has just read the file; if it cannot be read again, make no claim about it.
+            return false;
+        }
+    }
 
     private static void EnsureMsBuildRegistered()
     {

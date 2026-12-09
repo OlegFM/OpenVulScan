@@ -187,6 +187,7 @@ public class AnalyzeCommandTests
 
         try
         {
+            await ProjectRestore.RunAsync(tempDir, projectPath);
             using var stream = new MemoryStream();
 
             var result = await AnalyzeCommandHandler.ExecuteAsync(new AnalyzeOptions

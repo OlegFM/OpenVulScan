@@ -9,6 +9,8 @@ public sealed class BaselineCommandTests : IDisposable
 
     private readonly string _repo = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
 
+    private bool _restored;
+
     public BaselineCommandTests()
     {
         Directory.CreateDirectory(Path.Combine(_repo, ".git"));
@@ -51,6 +53,12 @@ public sealed class BaselineCommandTests : IDisposable
         string? tags = null,
         string? path = null)
     {
+        if (!_restored)
+        {
+            await ProjectRestore.RunAsync(_repo, "Synthetic.csproj").ConfigureAwait(false);
+            _restored = true;
+        }
+
         using var output = new StringWriter();
         using var error = new StringWriter();
         var exit = await BaselineCommandHandler.ExecuteAsync(

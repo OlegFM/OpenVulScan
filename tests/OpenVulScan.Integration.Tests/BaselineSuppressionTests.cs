@@ -206,6 +206,8 @@ public class BaselineSuppressionTests
 
         try
         {
+            await ProjectRestore.RunAsync(tempDir, projectPath);
+
             // Create baseline
             using var output = new StringWriter();
             using var error = new StringWriter();

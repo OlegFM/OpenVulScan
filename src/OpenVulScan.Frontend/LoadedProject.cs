@@ -12,6 +12,9 @@ public sealed class LoadedProject
     public IReadOnlyList<Diagnostic> Diagnostics { get; }
     public IReadOnlyList<WorkspaceDiagnostic> WorkspaceDiagnostics { get; }
 
+    /// <summary>An SDK-style project loaded without its <c>project.assets.json</c> (never restored).</summary>
+    public bool MissingAssetsFile { get; init; }
+
     public LoadedProject(
         string name,
         string filePath,

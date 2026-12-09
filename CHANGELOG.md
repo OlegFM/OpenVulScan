@@ -72,6 +72,10 @@ All notable changes to this project are documented in this file. The format is b
 - **Multiset baseline matching** — a finding is matched to a baseline entry by rule, path and
   fingerprint at any line distance (the old +-5 line window is gone), each entry covering one
   finding. Entries of a file that no longer exists also cover the same finding in a renamed file.
+- **Unrestored projects are a fail** — an SDK-style project loaded without its
+  `project.assets.json` (never restored; a design-time build then silently drops package
+  references) is reported as V051 `NETSDK1004`, so `ovs analyze` exits 1 and the baseline commands
+  exit 2 until `dotnet restore` has run. Standard and artifacts output layouts are recognised.
 
 ### Fixed
 

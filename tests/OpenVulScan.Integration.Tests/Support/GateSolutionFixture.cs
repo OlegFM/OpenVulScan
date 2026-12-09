@@ -53,17 +53,6 @@ internal static class GateSolutionFixture
         "  </ItemGroup>\n" +
         "</Project>\n";
 
-    // MSBuildLocator sets the MSBuild paths in the test process; the child restore must resolve its own SDK. A
-    // reused MSBuild node or build server would inherit the output pipes and keep them open after the restore exits.
-    private static readonly Dictionary<string, string?> s_restoreEnvironment = new()
-    {
-        ["MSBUILD_EXE_PATH"] = null,
-        ["MSBuildExtensionsPath"] = null,
-        ["MSBuildSDKsPath"] = null,
-        ["MSBUILDDISABLENODEREUSE"] = "1",
-        ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
-    };
-
     /// <param name="gateRules">The config's <c>gate.rules</c>; null means <c>["V3001"]</c>.</param>
     public static async Task<TempGitRepo> CreateAsync(IReadOnlyList<string>? gateRules = null)
     {
@@ -82,19 +71,7 @@ internal static class GateSolutionFixture
                 "{ \"solution\": \"App.slnx\", \"gate\": { \"rules\": ["
                 + string.Join(", ", rules.Select(r => "\"" + r + "\"")) + "] } }\n");
 
-            var restore = await ProcessRunner
-                .RunAsync(
-                    "dotnet",
-                    ["restore", "App.slnx", "--disable-build-servers", "-nodeReuse:false"],
-                    temp.Root,
-                    s_restoreEnvironment,
-                    CancellationToken.None)
-                .ConfigureAwait(false);
-            if (restore.ExitCode != 0)
-            {
-                throw new InvalidOperationException(
-                    $"dotnet restore failed ({restore.ExitCode}): {Utf8(restore.Stdout)}{restore.Stderr}");
-            }
+            await ProjectRestore.RunAsync(temp.Root, "App.slnx").ConfigureAwait(false);
 
             // Explicit rules: the config's gate rules may be deliberately invalid in a test.
             using var output = new StringWriter();
@@ -150,8 +127,6 @@ internal static class GateSolutionFixture
     /// <summary><paramref name="source"/> with <paramref name="member"/> (indented lines) added before the last brace.</summary>
     public static string WithMember(string source, string member) =>
         source[..source.LastIndexOf('}')] + "\n" + member + "}\n";
-
-    private static string Utf8(byte[] bytes) => System.Text.Encoding.UTF8.GetString(bytes);
 
     private static Dictionary<string, string> HashSources(TempGitRepo temp) =>
         temp.HashWorkingTree()

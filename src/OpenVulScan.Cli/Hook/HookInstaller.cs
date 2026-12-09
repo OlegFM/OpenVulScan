@@ -40,15 +40,28 @@ internal static class HookInstaller
                 + "  git cat-file -e :.openvulscan.json 2>/dev/null || git cat-file -e HEAD:.openvulscan.json 2>/dev/null || exit 0");
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllTextAsync(path, BuildScript(), s_utf8, ct).ConfigureAwait(false);
-        if (!OperatingSystem.IsWindows())
+        var directory = Path.GetDirectoryName(path)!;
+        Directory.CreateDirectory(directory);
+
+        // Atomic: a partial or non-executable hook never sits at the target.
+        var temp = Path.Combine(directory, ".pre-commit." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
         {
-            File.SetUnixFileMode(
-                path,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
-                | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            await File.WriteAllTextAsync(temp, BuildScript(), s_utf8, ct).ConfigureAwait(false);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(
+                    temp,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                    | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+                    | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            }
+
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temp);
         }
 
         return new HookResult(0, $"Installed the OpenVulScan pre-commit hook: {path}");
@@ -75,6 +88,11 @@ internal static class HookInstaller
     private static async Task<string> HookPathAsync(GitRepository repo, CancellationToken ct) =>
         Path.Combine(await repo.GetHooksDirectoryAsync(ct).ConfigureAwait(false), "pre-commit");
 
-    private static async Task<bool> IsOursAsync(string path, CancellationToken ct) =>
-        (await File.ReadAllTextAsync(path, ct).ConfigureAwait(false)).Contains(Marker, StringComparison.Ordinal);
+    // Ours only when line 2 (line 1 is the shebang, as BuildScript writes it) starts with the marker.
+    private static async Task<bool> IsOursAsync(string path, CancellationToken ct)
+    {
+        var text = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
+        var lines = text.Split('\n', 3);
+        return lines.Length >= 2 && lines[1].TrimEnd('\r').StartsWith(Marker, StringComparison.Ordinal);
+    }
 }

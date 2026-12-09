@@ -62,6 +62,22 @@ public sealed class HookInstallerTests
     }
 
     [Fact]
+    public async Task ForeignHookMentioningMarkerIsNotOurs()
+    {
+        using var temp = await TempGitRepo.CreateAsync();
+        var foreign = "#!/bin/sh\necho mine\n" + HookInstaller.Marker + " copied comment\n";
+        await File.WriteAllTextAsync(HookPath(temp), foreign);
+        var repo = await OpenAsync(temp);
+
+        var install = await HookInstaller.InstallAsync(repo, CancellationToken.None);
+        var uninstall = await HookInstaller.UninstallAsync(repo, CancellationToken.None);
+
+        Assert.Equal(1, install.ExitCode);
+        Assert.Equal(1, uninstall.ExitCode);
+        Assert.Equal(foreign, await File.ReadAllTextAsync(HookPath(temp)));
+    }
+
+    [Fact]
     public async Task InstallRespectsCoreHooksPath()
     {
         using var temp = await TempGitRepo.CreateAsync();

@@ -10,8 +10,9 @@ internal static class LineChangeRefiner
 {
     /// <summary>
     /// The refined (added, removed) sets, or null when git's sets cannot be trusted for these texts (ruling R43): a
-    /// lone CR (git and the parsers count lines differently), a line number outside its text, or unchanged-line
-    /// counts that disagree. The caller then treats every new line as added.
+    /// lone CR or a U+0085, U+2028 or U+2029 (git and the parsers count lines differently; ruling R57 keeps git's
+    /// line numbers equal to Roslyn's for every file not treated as new), a line number outside its text, or
+    /// unchanged-line counts that disagree. The caller then treats every new line as added.
     /// </summary>
     public static (IReadOnlySet<int> Added, IReadOnlySet<int> Removed)? Refine(
         string oldText, string newText, IReadOnlySet<int> added, IReadOnlySet<int> removed)
@@ -21,7 +22,8 @@ internal static class LineChangeRefiner
         ArgumentNullException.ThrowIfNull(added);
         ArgumentNullException.ThrowIfNull(removed);
 
-        if (HasLoneCarriageReturn(oldText) || HasLoneCarriageReturn(newText))
+        if (HasLoneCarriageReturn(oldText) || HasLoneCarriageReturn(newText)
+            || HasUnicodeLineBreak(oldText) || HasUnicodeLineBreak(newText))
         {
             return null;
         }
@@ -76,6 +78,13 @@ internal static class LineChangeRefiner
 
             yield return (oldLine, newLine++);
         }
+    }
+
+    /// <summary>U+0085 (next line), U+2028 (line separator) or U+2029 (paragraph separator): line breaks to Roslyn, not to git.</summary>
+    public static bool HasUnicodeLineBreak(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return text.AsSpan().IndexOfAny((char)0x85, (char)0x2028, (char)0x2029) >= 0;
     }
 
     public static bool HasLoneCarriageReturn(string text)

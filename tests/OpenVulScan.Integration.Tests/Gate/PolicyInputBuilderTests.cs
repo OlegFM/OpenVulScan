@@ -141,6 +141,33 @@ public sealed class PolicyInputBuilderTests
     }
 
     [Fact]
+    public async Task UnicodeLineBreakCountsAsAdded()
+    {
+        // Ruling R57: Roslyn breaks lines at U+0085, U+2028 and U+2029, git does not, so git's line numbers would
+        // not be the finding lines. Old side (U+0085), new side (U+2028) and both sides (U+2029).
+        const char nextLine = (char)0x85;
+        const char lineSeparator = (char)0x2028;
+        const char paragraphSeparator = (char)0x2029;
+        using var temp = await TempGitRepo.CreateAsync();
+        temp.WriteFile("src/A.cs", $"class A {{ }}{nextLine}// a\nclass B {{ }}\n");
+        temp.WriteFile("src/B.cs", "class C { }\nclass D { }\n");
+        temp.WriteFile("src/C.cs", $"class E {{ }}{paragraphSeparator}// e\nclass F {{ }}\n");
+        await temp.CommitAllAsync("init");
+        temp.WriteFile("src/A.cs", "class A { }\n// a\nclass B { int x; }\n");
+        temp.WriteFile("src/B.cs", $"class C {{ }}{lineSeparator}// c\nclass D {{ int x; }}\n");
+        temp.WriteFile("src/C.cs", $"class E {{ }}{paragraphSeparator}// e\nclass F {{ int x; }}\n");
+        await temp.GitAsync("add", "-A");
+
+        var input = await BuildStagedAsync(temp);
+
+        Assert.Equal(["src/A.cs", "src/B.cs", "src/C.cs"], input.Files.Select(f => f.Change.Path));
+        Assert.All(input.Files, f => Assert.Null(f.OldText));
+        Assert.Equal([1, 2, 3], input.Files[0].AddedLines.Order());
+        Assert.Equal([1, 2], input.Files[1].AddedLines.Order());
+        Assert.Equal([1, 2], input.Files[2].AddedLines.Order());
+    }
+
+    [Fact]
     public async Task GitlinksAreViolations()
     {
         using var temp = await TempGitRepo.CreateAsync();

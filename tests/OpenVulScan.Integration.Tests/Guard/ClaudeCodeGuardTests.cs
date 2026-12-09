@@ -191,4 +191,60 @@ public sealed class ClaudeCodeGuardTests
         Assert.Equal(0, exit);
         Assert.Contains("\"permissionDecision\":\"deny\"", Encoding.UTF8.GetString(stdout.ToArray()), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task WriteToHooksPathOutsideWorkTreeIsDenied()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var hooks = Path.Combine(Path.GetTempPath(), "ovs-hooks-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(hooks);
+        try
+        {
+            await repo.GitAsync("config", "core.hooksPath", hooks);
+            var json = Hook("Write", new { file_path = Path.Combine(hooks, "pre-push"), content = "#!/bin/sh\n" }, repo.Root);
+
+            Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+        }
+        finally
+        {
+            Directory.Delete(hooks, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SymlinkOutsideAnyRepoToConfigIsDenied()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var outside = Path.Combine(Path.GetTempPath(), "ovs-outside-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        try
+        {
+            var link = Path.Combine(outside, "link.json");
+            try
+            {
+                File.CreateSymbolicLink(link, Path.Combine(repo.Root, ".openvulscan.json"));
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+            {
+                return; // symlink creation not permitted here
+            }
+
+            var json = Hook("Write", new { file_path = link, content = "{}" }, repo.Root);
+
+            Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LeadingByteOrderMarkIsIgnored()
+    {
+        using var repo = await AdoptedRepoAsync();
+        var json = "\uFEFF" + Hook("Bash", new { command = "git commit --no-verify -m x" }, repo.Root);
+
+        Assert.NotNull(await ClaudeCodeGuard.EvaluateAsync(json, Read, CancellationToken.None));
+    }
 }

@@ -109,10 +109,11 @@ internal static class GuardedPaths
         return real is not null && !string.Equals(real, path, StringComparison.Ordinal) && IsLiteralGuarded(real, context);
     }
 
-    // Windows names a file in more ways than its path says: "file::$DATA" (alternate data stream), "file." and "file "
-    // (trailing dots and spaces are dropped), "GLOBAL~1.JSO" (8.3 short name). Streams and short names cannot be told from
-    // the real name without the file system, so they are uncheckable (deny). Short names are only looked for below the
-    // repository root: CI temp directories often have one ("RUNNER~1").
+    // Windows names a file in more ways than its path says: "file::$DATA" (alternate data stream: the stream part is cut
+    // off and the file checked), "file." and "file " (trailing dots and spaces are dropped), "GLOBAL~1.JSO" (8.3 short
+    // name). A short name cannot be told from the real name without the file system, so a "~<digit>" segment below the
+    // repository root is uncheckable (deny) when that path exists; outside the root only a path that could be an alias of
+    // the root itself is (CI temp directories often have a short name: "RUNNER~1").
     private static string CanonicalizeWindows(string path, GuardContext context)
     {
         if (!OperatingSystem.IsWindows())
@@ -120,35 +121,75 @@ internal static class GuardedPaths
             return path;
         }
 
-        var rest = path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':' ? path[2..] : path;
-        if (rest.Contains(':', StringComparison.Ordinal))
+        var segments = path.Split('/');
+        var rootSegments = Normalize(context.RepoRoot).Split('/');
+        var underRoot = path.StartsWith(Normalize(context.RepoRoot) + "/", Comparison);
+        if (!underRoot && CouldAliasRoot(segments, rootSegments))
         {
-            throw new ShellUncheckableException("the guard cannot check a path with a stream or device name");
+            throw new ShellUncheckableException("the guard cannot check a path that may be a short name of the repository");
         }
 
-        var root = Normalize(context.RepoRoot);
-        var checkedFrom = path.StartsWith(root + "/", Comparison) ? root.Length + 1 : 0;
-        var segments = path.Split('/');
-        var offset = 0;
+        var local = !IsNetworkPath(path);
+        var driveSegments = segments[0].Length == 2 && char.IsAsciiLetter(segments[0][0]) && segments[0][1] == ':' ? 1 : 0;
         for (var i = 0; i < segments.Length; i++)
         {
             var segment = segments[i];
-            if (offset >= checkedFrom && HasShortNameMark(segment))
+            if (i >= driveSegments)
+            {
+                var colon = segment.IndexOf(':', StringComparison.Ordinal);
+                if (colon >= 0)
+                {
+                    segment = colon > 0 ? segment[..colon] : segment.Replace(':', '_');
+                }
+            }
+
+            if (underRoot && local && i >= rootSegments.Length && HasShortNameMark(segment)
+                && ExistsOnDisk(string.Join('/', segments.Take(i).Append(segment))))
             {
                 throw new ShellUncheckableException("the guard cannot check a path with an 8.3 short name");
             }
 
-            offset += segment.Length + 1;
             var trimmed = segment.TrimEnd('.', ' ');
-            if (trimmed.Length > 0)
-            {
-                segments[i] = trimmed;
-            }
+            segments[i] = trimmed.Length > 0 ? trimmed : segment;
         }
 
         return string.Join('/', segments);
     }
 
+    private static bool CouldAliasRoot(string[] segments, string[] rootSegments)
+    {
+        if (segments.Length < rootSegments.Length)
+        {
+            return false;
+        }
+
+        var shortName = false;
+        for (var i = 0; i < rootSegments.Length; i++)
+        {
+            if (HasShortNameMark(segments[i]))
+            {
+                shortName = true;
+            }
+            else if (!string.Equals(segments[i], rootSegments[i], Comparison))
+            {
+                return false;
+            }
+        }
+
+        return shortName;
+    }
+
+    private static bool ExistsOnDisk(string path)
+    {
+        try
+        {
+            return Directory.Exists(path) || File.Exists(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
 
     private static bool HasShortNameMark(string segment)
     {
@@ -166,18 +207,22 @@ internal static class GuardedPaths
         return false;
     }
 
-    // The path with every symlink or junction of it and of its existing ancestor directories followed (bounded).
-    private static string? ResolveLinks(string path)
+    /// <summary>
+    /// The path (<c>/</c>-separated, full) with every symlink or junction of it and of its existing ancestor directories
+    /// followed. Past 256 segments it cannot be resolved: <see cref="ShellUncheckableException"/>.
+    /// </summary>
+    internal static string ResolveLinks(string path)
     {
         var parts = path.Split('/');
         if (parts.Length > 256)
         {
-            return null;
+            throw new ShellUncheckableException("the guard could not resolve a path with this many segments");
         }
 
         var current = new StringBuilder(parts[0]);
         for (var i = 1; i < parts.Length; i++)
         {
+            GuardDeadline.Check();
             if (parts[i].Length == 0)
             {
                 continue;

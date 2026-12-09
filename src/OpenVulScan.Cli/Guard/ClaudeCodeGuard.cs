@@ -19,7 +19,7 @@ internal static class ClaudeCodeGuard
 
         try
         {
-            using var document = JsonDocument.Parse(hookInputJson);
+            using var document = JsonDocument.Parse(hookInputJson.TrimStart('\uFEFF'));
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("tool_name", out var tool)
                 || tool.ValueKind != JsonValueKind.String)
@@ -57,11 +57,23 @@ internal static class ClaudeCodeGuard
                 return new GuardDecision(Unreadable);
             }
 
-            // The repository is the one of the edited file, not the one of the working directory.
+            // Two repositories can matter: the one of the edited file (links followed) and the one of the working directory
+            // (its hooks directory may lie outside the work tree). Either one can deny.
             var fullPath = GuardedPaths.Resolve(filePath, workingDirectory);
-            var start = fullPath is null ? null : NearestExistingDirectory(fullPath);
-            var editContext = start is null ? null : await CreateContextAsync(start, workingDirectory, readFile, ct).ConfigureAwait(false);
-            return editContext is null ? null : EditGuard.Evaluate(toolName, input, editContext, readFile);
+            if (fullPath is null)
+            {
+                return null;
+            }
+
+            var real = GuardedPaths.ResolveLinks(fullPath.Replace('\\', '/'));
+            var fileStart = NearestExistingDirectory(real);
+            var fileContext = fileStart is null ? null : await CreateContextAsync(fileStart, workingDirectory, readFile, ct).ConfigureAwait(false);
+            var cwdContext = !GuardedPaths.IsNetworkPath(workingDirectory) && Directory.Exists(workingDirectory)
+                ? await CreateContextAsync(workingDirectory, workingDirectory, readFile, ct).ConfigureAwait(false)
+                : null;
+
+            var decision = fileContext is null ? null : EditGuard.Evaluate(toolName, input, fileContext, readFile);
+            return decision ?? (cwdContext is null ? null : EditGuard.Evaluate(toolName, input, cwdContext, readFile));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

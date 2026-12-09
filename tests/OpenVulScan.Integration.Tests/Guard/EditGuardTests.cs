@@ -236,8 +236,77 @@ public sealed class EditGuardTests
             new { file_path = "src/New.cs", edits = new[] { new { old_string = string.Empty, new_string = "// ovs:disable V3080\nclass B { }\n" } } }));
 
     [Fact]
-    public void EditWithEmptyOldStringOnExistingFileIsAllowed() =>
-        Assert.Null(Run("Edit", EditInput("src/A.cs", string.Empty, "// ovs:disable V3080"), ("src/A.cs", Code)));
+    public void EmptyOldStringOnExistingFileReplacesAllTextAndIsChecked() =>
+        Assert.NotNull(Run("Edit", EditInput("src/A.cs", string.Empty, "// ovs:disable V3080\nclass A { }\n"), ("src/A.cs", Code)));
+
+    [Fact]
+    public void EmptyOldStringOnExistingFileWithPlainTextIsAllowed() =>
+        Assert.Null(Run("Edit", EditInput("src/A.cs", string.Empty, "class A { }\n"), ("src/A.cs", Code)));
+
+    [Fact]
+    public void MultiEditLaterEditStaysCheckedAfterWholeFileReplacement() =>
+        Assert.NotNull(Run(
+            "MultiEdit",
+            new
+            {
+                file_path = "src/A.cs",
+                edits = new[]
+                {
+                    new { old_string = string.Empty, new_string = "class A { }\n" },
+                    new { old_string = "class A", new_string = "// ovs:disable V3080\nclass A" },
+                },
+            },
+            ("src/A.cs", Code)));
+
+    [Fact]
+    public void MultiEditChainingBackToTheSameMarkersIsAllowed()
+    {
+        const string source = "class A\n{\n    // ovs:disable V3080\n    void M() { }\n}\n";
+        Assert.Null(Run(
+            "MultiEdit",
+            new
+            {
+                file_path = "src/A.cs",
+                edits = new[]
+                {
+                    new { old_string = "    // ovs:disable V3080\n", new_string = "MARK\n" },
+                    new { old_string = "MARK\n", new_string = "    // ovs:disable V3080\n" },
+                },
+            },
+            ("src/A.cs", source)));
+    }
+
+    [Fact]
+    public void WindowsShortNameOfExistingFileIsDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var root = Path.Combine(Path.GetTempPath(), "ovs-short-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "GLOBAL~1.JSO"), "{}");
+            var context = new GuardContext(root, root, ".openvulscan/baseline.tsv", Path.Combine(root, ".git", "hooks"));
+            var input = Input(new { file_path = "GLOBAL~1.JSO", content = "{}" });
+
+            Assert.NotNull(EditGuard.Evaluate("Write", input, context, _ => null));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WindowsEnvDriveLikeNameIsNotAStreamDeny()
+    {
+        var input = Input(new { file_path = "Env:FOO", content = "x" });
+
+        Assert.Null(EditGuard.Evaluate("Write", input, s_context, _ => null));
+    }
 
     [Fact]
     public void ProjectGainingImportIsDenied() =>
@@ -264,7 +333,6 @@ public sealed class EditGuardTests
     [InlineData("global.json::$DATA")]
     [InlineData("global.json.")]
     [InlineData("global.json ")]
-    [InlineData("GLOBAL~1.JSO")]
     public void WindowsAliasesOfGuardedFilesAreDenied(string path)
     {
         if (!OperatingSystem.IsWindows())

@@ -114,11 +114,6 @@ internal static class EditGuard
 
                 if (step is null)
                 {
-                    if (replacement.Old.Length == 0)
-                    {
-                        return null; // creating over an existing file: the tool fails
-                    }
-
                     // The tool may still match (quotes, whitespace): judge the fragments.
                     var growth = Growth(SilencingScanner.Scan(relative, replacement.Old), SilencingScanner.Scan(relative, replacement.New));
                     if (growth is not null)
@@ -190,13 +185,13 @@ internal static class EditGuard
     // Claude Code matches the tool's strings against the file text with line endings read as LF.
     private static string Lf(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
 
-    // The text after the edit; null when it does not apply (no match; or empty old_string on a file that has content).
+    // The text after the edit; null when it does not apply (no match).
     private static string? Apply(string text, Replacement replacement, out bool oversize)
     {
         oversize = false;
         if (replacement.Old.Length == 0)
         {
-            return text.Trim().Length == 0 ? replacement.New : null;
+            return replacement.New; // creates the file, or replaces all of its text
         }
 
         var index = text.IndexOf(replacement.Old, StringComparison.Ordinal);

@@ -382,6 +382,12 @@ public sealed class ShellCommandGuardTests
         ("git replace --list", "", false),
         ("git update-index --refresh", "", false),
         ("git hash-object README.md", "", false),
+
+        // R83: Windows aliases must not false-deny everyday commands
+        ("git restore -s HEAD~1 src/a.cs", "", false),
+        ("Remove-Item Env:FOO", "", false),
+        ("echo x > C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\x.txt", "", false),
+        ("Set-Content global.json::$DATA x", "", true),
     ];
 
     [Fact]
@@ -422,6 +428,19 @@ public sealed class ShellCommandGuardTests
         }
 
         Assert.True(count == 0, $"{count} of {s_table.Length} rows mismatch:{Environment.NewLine}{mismatches}");
+    }
+
+    [Fact]
+    public void ShortNameAliasOfTheRepositoryRootIsDenied()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var alias = s_root[..3].Replace('\\', '/') + "WORK~1/repo/global.json";
+
+        Assert.NotNull(ShellCommandGuard.Evaluate("rm " + alias, ContextAt("")));
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace OpenVulScan.Tests;
@@ -62,6 +63,72 @@ public sealed class ProjectLoaderRestoreTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_root, "artifacts", "obj", "Lib", "project.assets.json")));
 
         Assert.DoesNotContain(await LoadFailsAsync(), f => f.Code == "V051");
+    }
+
+    /// <summary>
+    /// The design-time build replays the restore log of <c>project.assets.json</c> and MSBuildWorkspace reports every
+    /// replayed message as a Failure. NuGet audit warnings (here a vulnerable package, the case of a package kept out of
+    /// the output with <c>ExcludeAssets="all"</c>) do not stop the project from loading.
+    /// </summary>
+    [Fact]
+    public async Task ReplayedRestoreWarningsAreNotLoadFailures()
+    {
+        await ProjectRestore.RunAsync(_root, ProjectPath);
+        AddRestoreLog(ProjectPath, Warning("NU1903", VulnerablePackage), Warning("NU1900", AuditSourceDown));
+
+        Assert.DoesNotContain(await LoadFailsAsync(), f => f.Code is "V051" or "V052");
+    }
+
+    /// <summary>A referenced project's restore warning (NU1510 mentions a PackageReference) is not a missing reference.</summary>
+    [Fact]
+    public async Task ReferencedProjectRestoreWarningIsNotAMissingReference()
+    {
+        var app = Path.Combine(_root, "App", "App.csproj");
+        Directory.CreateDirectory(Path.GetDirectoryName(app)!);
+        await File.WriteAllTextAsync(app, LibProject.Replace(
+            "</Project>", "  <ItemGroup>\n    <ProjectReference Include=\"..\\Lib\\Lib.csproj\" />\n  </ItemGroup>\n</Project>",
+            StringComparison.Ordinal));
+        await ProjectRestore.RunAsync(_root, app);
+        AddRestoreLog(ProjectPath, Warning("NU1510", NotPruned));
+
+        var loaded = await new ProjectLoader().LoadProjectAsync(app, CancellationToken.None);
+
+        Assert.DoesNotContain(FailDetector.Detect(loaded), f => f.Code is "V051" or "V052");
+    }
+
+    /// <summary>A restore error (the package was not found) still means the project did not load completely.</summary>
+    [Fact]
+    public async Task ReplayedRestoreErrorStaysALoadFailure()
+    {
+        await ProjectRestore.RunAsync(_root, ProjectPath);
+        AddRestoreLog(ProjectPath, Entry("NU1101", "Error", PackageNotFound));
+
+        Assert.Contains(await LoadFailsAsync(), f => f.Code is "V051" or "V052" && f.Message.EndsWith(PackageNotFound, StringComparison.Ordinal));
+    }
+
+    private const string VulnerablePackage =
+        "Package 'Ovs.Fake' 1.0.4 has a known high severity vulnerability, https://github.com/advisories/GHSA-0000-0000-0000";
+
+    private const string AuditSourceDown =
+        "Error occurred while getting package vulnerability data: Unable to load the service index for source https://feed.invalid/index.json.";
+
+    private const string NotPruned =
+        "PackageReference System.Text.Json will not be pruned. This package is automatically available and does not need to be referenced explicitly. Remove the PackageReference item.";
+
+    private const string PackageNotFound = "Unable to find package Ovs.Missing. No packages exist with this id in source(s): offline";
+
+    private static JsonObject Warning(string code, string message) => Entry(code, "Warning", message);
+
+    private static JsonObject Entry(string code, string level, string message) =>
+        new() { ["code"] = code, ["level"] = level, ["warningLevel"] = 1, ["message"] = message };
+
+    /// <summary>Writes the entries into the <c>logs</c> of the project's <c>obj/project.assets.json</c>, as NuGet does.</summary>
+    private static void AddRestoreLog(string projectPath, params JsonObject[] entries)
+    {
+        var assets = Path.Combine(Path.GetDirectoryName(projectPath)!, "obj", "project.assets.json");
+        var document = JsonNode.Parse(File.ReadAllText(assets))!.AsObject();
+        document["logs"] = new JsonArray(entries);
+        File.WriteAllText(assets, document.ToJsonString());
     }
 
     private async Task<IReadOnlyList<AnalysisFail>> LoadFailsAsync() =>

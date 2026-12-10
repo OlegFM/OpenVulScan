@@ -18,6 +18,13 @@ All notable changes to this project are documented in this file. The format is b
   checks the `openvulscan.cli` pin in each manifest present (exit 2 on a mismatch), and both are
   protected files for the gate policy and the guard. Before, a pin in the root manifest was neither
   checked nor protected.
+- Restore warnings are no longer analysis failures. MSBuildWorkspace reports every message the
+  design-time build replays from `project.assets.json` as a failure, so NuGet audit warnings
+  (NU1900–NU1905: a vulnerable package, even one kept out of the output with `ExcludeAssets="all"`,
+  or an unreachable audit source) became V052 and NU1510 became V051. That made `analyze` exit 1,
+  `baseline create` refuse, and `ovs gate` exit 2 in any repository with such a package. A failure
+  that carries the message of a Warning entry in a workspace project's restore log is now a
+  warning; restore errors (for example NU1101) are still V051/V052.
 
 ## [0.1.0-preview.2] - 2026-12-10
 

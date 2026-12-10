@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
@@ -49,6 +50,7 @@ public class ProjectLoader
         {
             var project = await workspace.OpenProjectAsync(path, cancellationToken: ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
+            ReclassifyRestoreWarnings(workspaceDiagnostics, project.Solution);
 
             if (overlay is not null)
             {
@@ -116,6 +118,7 @@ public class ProjectLoader
 
         var solution = await workspace.OpenSolutionAsync(path, cancellationToken: ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
+        ReclassifyRestoreWarnings(workspaceDiagnostics, solution);
 
         if (overlay is not null)
         {
@@ -278,12 +281,19 @@ public class ProjectLoader
     /// <c>artifacts/obj/&lt;project&gt;</c>, <c>artifacts/obj</c>, <c>artifacts</c> in the artifacts layout. A
     /// design-time build skips package resolution without that file, so the project loads without its packages.
     /// </summary>
-    private static bool IsUnrestored(Project project)
+    private static bool IsUnrestored(Project project) =>
+        project.CompilationOutputInfo.AssemblyPath is not null
+        && project.FilePath is not null
+        && IsSdkStyle(project.FilePath)
+        && FindAssetsFile(project) is null;
+
+    /// <summary>The project's <c>project.assets.json</c>, searched as <see cref="IsUnrestored"/> describes; null when none.</summary>
+    private static string? FindAssetsFile(Project project)
     {
         var assemblyPath = project.CompilationOutputInfo.AssemblyPath;
-        if (assemblyPath is null || project.FilePath is null || !IsSdkStyle(project.FilePath))
+        if (assemblyPath is null || project.FilePath is null)
         {
-            return false;
+            return null;
         }
 
         var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(project.FilePath))!;
@@ -291,13 +301,89 @@ public class ProjectLoader
              directory is not null && !IsSelfOrAncestor(directory.FullName, projectDirectory);
              directory = directory.Parent)
         {
-            if (File.Exists(Path.Combine(directory.FullName, "project.assets.json")))
+            var assets = Path.Combine(directory.FullName, "project.assets.json");
+            if (File.Exists(assets))
             {
-                return false;
+                return assets;
             }
         }
 
-        return true;
+        return null;
+    }
+
+    /// <summary>
+    /// The design-time build replays the restore log of <c>project.assets.json</c>, and MSBuildWorkspace reports every
+    /// replayed message as a Failure. A restore warning (NuGet audit NU1900-NU1905, NU1510, NU1603…) does not stop a
+    /// project from loading, so a failure carrying the message of a Warning entry in the restore log of a workspace
+    /// project goes back to Warning and never becomes V051/V052. Restore errors stay failures.
+    /// </summary>
+    private static void ReclassifyRestoreWarnings(List<WorkspaceDiagnostic> diagnostics, Solution solution)
+    {
+        if (!diagnostics.Exists(d => d.Kind == WorkspaceDiagnosticKind.Failure))
+        {
+            return;
+        }
+
+        var warnings = new HashSet<string>(StringComparer.Ordinal);
+        var errors = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var assets in solution.Projects.Select(FindAssetsFile).OfType<string>().Distinct(PathComparer))
+        {
+            ReadRestoreLog(assets, warnings, errors);
+        }
+
+        warnings.ExceptWith(errors);
+        if (warnings.Count == 0)
+        {
+            return;
+        }
+
+        for (var i = 0; i < diagnostics.Count; i++)
+        {
+            var diagnostic = diagnostics[i];
+            if (diagnostic.Kind == WorkspaceDiagnosticKind.Failure
+                && warnings.Any(w => diagnostic.Message.Contains(w, StringComparison.Ordinal)))
+            {
+                diagnostics[i] = new WorkspaceDiagnostic(WorkspaceDiagnosticKind.Warning, diagnostic.Message);
+            }
+        }
+    }
+
+    /// <summary>Adds the messages of the Warning and Error entries of the <c>logs</c> array; an unreadable file adds none.</summary>
+    private static void ReadRestoreLog(string assetsFile, HashSet<string> warnings, HashSet<string> errors)
+    {
+        try
+        {
+            using var stream = File.OpenRead(assetsFile);
+            using var document = JsonDocument.Parse(stream);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("logs", out var logs)
+                || logs.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+
+            foreach (var entry in logs.EnumerateArray())
+            {
+                if (entry.ValueKind == JsonValueKind.Object
+                    && entry.TryGetProperty("level", out var level) && level.ValueKind == JsonValueKind.String
+                    && entry.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
+                    && message.GetString() is { Length: > 0 } text)
+                {
+                    if (level.ValueEquals("Warning"))
+                    {
+                        warnings.Add(text);
+                    }
+                    else if (level.ValueEquals("Error"))
+                    {
+                        errors.Add(text);
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // No claim about a restore log that cannot be read: its failures stay failures.
+        }
     }
 
     private static bool IsSelfOrAncestor(string directory, string of)

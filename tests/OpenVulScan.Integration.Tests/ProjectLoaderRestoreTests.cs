@@ -106,6 +106,29 @@ public sealed class ProjectLoaderRestoreTests : IDisposable
         Assert.Contains(await LoadFailsAsync(), f => f.Code is "V051" or "V052" && f.Message.EndsWith(PackageNotFound, StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// <c>obj/</c> is writable by whoever edits the tree: a restore-log warning that is only part of a failure's text
+    /// (here a planted fragment of the NU1101 error) must not turn that failure into a warning.
+    /// </summary>
+    [Fact]
+    public async Task RestoreWarningThatIsOnlyPartOfAFailureDoesNotHideIt()
+    {
+        await ProjectRestore.RunAsync(_root, ProjectPath);
+        AddRestoreLog(ProjectPath, Entry("NU1101", "Error", PackageNotFound), Warning("NU1903", "Unable to find package Ovs.Missing."));
+
+        Assert.Contains(await LoadFailsAsync(), f => f.Code is "V051" or "V052" && f.Message.EndsWith(PackageNotFound, StringComparison.Ordinal));
+    }
+
+    /// <summary>A planted warning equal to the end of a failure's text (after the error's own colon) does not hide it.</summary>
+    [Fact]
+    public async Task RestoreWarningMatchingOnlyTheEndOfAFailureDoesNotHideIt()
+    {
+        await ProjectRestore.RunAsync(_root, ProjectPath);
+        AddRestoreLog(ProjectPath, Entry("NU1101", "Error", PackageNotFound), Warning("NU1903", "offline"));
+
+        Assert.Contains(await LoadFailsAsync(), f => f.Code is "V051" or "V052" && f.Message.EndsWith(PackageNotFound, StringComparison.Ordinal));
+    }
+
     private const string VulnerablePackage =
         "Package 'Ovs.Fake' 1.0.4 has a known high severity vulnerability, https://github.com/advisories/GHSA-0000-0000-0000";
 

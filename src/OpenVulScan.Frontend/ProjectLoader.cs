@@ -313,9 +313,11 @@ public class ProjectLoader
 
     /// <summary>
     /// The design-time build replays the restore log of <c>project.assets.json</c>, and MSBuildWorkspace reports every
-    /// replayed message as a Failure. A restore warning (NuGet audit NU1900-NU1905, NU1510, NU1603…) does not stop a
-    /// project from loading, so a failure carrying the message of a Warning entry in the restore log of a workspace
-    /// project goes back to Warning and never becomes V051/V052. Restore errors stay failures.
+    /// replayed message as a Failure. A NuGet restore warning (audit NU1900-NU1905, NU1510, NU1603…) does not stop a
+    /// project from loading, so it goes back to Warning and never becomes V051/V052. <c>obj/</c> is writable by whoever
+    /// edits the tree, so the match is exact: the failure names the project that owns the restore log, and its whole
+    /// replayed text (<see cref="ReplayedText"/>) is the message of one of that log's Warning entries that no Error entry
+    /// repeats. Restore errors and a missing SDK stay failures.
     /// </summary>
     private static void ReclassifyRestoreWarnings(List<WorkspaceDiagnostic> diagnostics, Solution solution)
     {
@@ -324,33 +326,65 @@ public class ProjectLoader
             return;
         }
 
-        var warnings = new HashSet<string>(StringComparer.Ordinal);
+        var warnings = new Dictionary<string, HashSet<string>>(PathComparer);
         var errors = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var assets in solution.Projects.Select(FindAssetsFile).OfType<string>().Distinct(PathComparer))
+        var assetsFiles = new HashSet<string>(PathComparer);
+        foreach (var project in solution.Projects)
         {
-            ReadRestoreLog(assets, warnings, errors);
+            if (project.FilePath is { } projectPath && FindAssetsFile(project) is { } assets && assetsFiles.Add(assets))
+            {
+                var fullPath = Path.GetFullPath(projectPath);
+                if (!warnings.TryGetValue(fullPath, out var messages))
+                {
+                    warnings[fullPath] = messages = new HashSet<string>(StringComparer.Ordinal);
+                }
+
+                messages.UnionWith(ReadRestoreLog(assets, errors));
+            }
         }
 
-        warnings.ExceptWith(errors);
-        if (warnings.Count == 0)
+        foreach (var messages in warnings.Values)
         {
-            return;
+            messages.ExceptWith(errors);
         }
 
         for (var i = 0; i < diagnostics.Count; i++)
         {
-            var diagnostic = diagnostics[i];
-            if (diagnostic.Kind == WorkspaceDiagnosticKind.Failure
-                && warnings.Any(w => diagnostic.Message.Contains(w, StringComparison.Ordinal)))
+            var message = diagnostics[i].Message;
+            if (diagnostics[i].Kind == WorkspaceDiagnosticKind.Failure
+                && !IsMissingSdkMessage(message)
+                && warnings.Any(w => ReplayedText(message, w.Key) is { } text && w.Value.Contains(text)))
             {
-                diagnostics[i] = new WorkspaceDiagnostic(WorkspaceDiagnosticKind.Warning, diagnostic.Message);
+                diagnostics[i] = new WorkspaceDiagnostic(WorkspaceDiagnosticKind.Warning, message);
             }
         }
     }
 
-    /// <summary>Adds the messages of the Warning and Error entries of the <c>logs</c> array; an unreadable file adds none.</summary>
-    private static void ReadRestoreLog(string assetsFile, HashSet<string> warnings, HashSet<string> errors)
+    /// <summary>
+    /// The text Roslyn wrapped as "Msbuild failed when processing the file '{project}' with message: {text}" (wording
+    /// localized): everything after the first colon that follows <paramref name="projectPath"/>, or null when the
+    /// failure does not name that project.
+    /// </summary>
+    private static string? ReplayedText(string failure, string projectPath)
     {
+        var at = failure.IndexOf(projectPath, PathComparison);
+        if (at < 0)
+        {
+            return null;
+        }
+
+        var start = at + projectPath.Length;
+        var colon = failure.AsSpan(start).IndexOfAny(':', '\uFF1A');
+        return colon < 0 ? null : failure[(start + colon + 1)..].TrimStart();
+    }
+
+    /// <summary>
+    /// The messages of the Warning entries of the <c>logs</c> array; the messages of its Error entries go to
+    /// <paramref name="errors"/>. An unreadable file yields none.
+    /// </summary>
+    private static List<string> ReadRestoreLog(string assetsFile, HashSet<string> errors)
+    {
+        var warnings = new List<string>();
         try
         {
             using var stream = File.OpenRead(assetsFile);
@@ -359,31 +393,36 @@ public class ProjectLoader
                 || !document.RootElement.TryGetProperty("logs", out var logs)
                 || logs.ValueKind != JsonValueKind.Array)
             {
-                return;
+                return warnings;
             }
 
             foreach (var entry in logs.EnumerateArray())
             {
-                if (entry.ValueKind == JsonValueKind.Object
-                    && entry.TryGetProperty("level", out var level) && level.ValueKind == JsonValueKind.String
-                    && entry.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
-                    && message.GetString() is { Length: > 0 } text)
+                if (entry.ValueKind != JsonValueKind.Object
+                    || !entry.TryGetProperty("level", out var level) || level.ValueKind != JsonValueKind.String
+                    || !entry.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.String
+                    || message.GetString() is not { Length: > 0 } text)
                 {
-                    if (level.ValueEquals("Warning"))
-                    {
-                        warnings.Add(text);
-                    }
-                    else if (level.ValueEquals("Error"))
-                    {
-                        errors.Add(text);
-                    }
+                    continue;
+                }
+
+                if (level.ValueEquals("Error"))
+                {
+                    errors.Add(text);
+                }
+                else if (level.ValueEquals("Warning"))
+                {
+                    warnings.Add(text);
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             // No claim about a restore log that cannot be read: its failures stay failures.
+            warnings.Clear();
         }
+
+        return warnings;
     }
 
     private static bool IsSelfOrAncestor(string directory, string of)

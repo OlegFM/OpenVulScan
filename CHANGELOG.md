@@ -23,8 +23,9 @@ All notable changes to this project are documented in this file. The format is b
   (NU1900–NU1905: a vulnerable package, even one kept out of the output with `ExcludeAssets="all"`,
   or an unreachable audit source) became V052 and NU1510 became V051. That made `analyze` exit 1,
   `baseline create` refuse, and `ovs gate` exit 2 in any repository with such a package. A failure
-  that carries the message of a Warning entry in a workspace project's restore log is now a
-  warning; restore errors (for example NU1101) are still V051/V052.
+  that names a workspace project and whose replayed text is exactly the message of a Warning entry
+  in that project's restore log is now a warning; restore errors (for example NU1101), a missing
+  SDK and failures that only contain or end with a warning's text are still V051/V052.
 
 ## [0.1.0-preview.2] - 2026-12-10
 

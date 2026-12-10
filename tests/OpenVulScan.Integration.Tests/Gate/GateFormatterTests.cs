@@ -304,6 +304,21 @@ public sealed class GateFormatterTests
     }
 
     [Fact]
+    public async Task JsonKeepsNonAsciiUnescaped()
+    {
+        const string message = "Переменная 'имя' — List<int> & co";
+        var report = Blocked(Finding(1, true, "src/Заказы/A.cs") with { Message = message });
+
+        using var stream = new MemoryStream();
+        await GateJsonWriter.WriteAsync(report, stream, CancellationToken.None);
+        var json = Encoding.UTF8.GetString(stream.ToArray());
+
+        Assert.Contains(message, json, StringComparison.Ordinal);
+        Assert.Contains("src/Заказы/A.cs", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("\\u", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task JsonPathsUseForwardSlashes()
     {
         var report = Blocked(Finding(1, true, "src\\Orders\\A.cs")) with

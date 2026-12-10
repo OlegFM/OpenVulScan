@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 
@@ -10,6 +11,8 @@ public static class JsonEmitter
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
+        // The report goes to files and terminals, never into HTML: keep non-ASCII text and '<>& as they are.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Converters = { new RuleDescriptorJsonConverter() },
     };
 

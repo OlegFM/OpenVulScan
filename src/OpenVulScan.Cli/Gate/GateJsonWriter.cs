@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace OpenVulScan;
@@ -9,6 +10,8 @@ internal static class GateJsonWriter
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
+        // The report goes to files and terminals, never into HTML: keep non-ASCII text and '<>& as they are.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     public static async Task WriteAsync(GateReport report, Stream stream, CancellationToken ct)

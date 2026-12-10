@@ -15,6 +15,25 @@ namespace OpenVulScan.Tests;
 public class JsonEmitterTests
 {
     [Fact]
+    public async Task WriteAsyncKeepsNonAsciiAndPunctuationUnescaped()
+    {
+        const string message = "Переменная 'имя' — List<int> & co";
+        var tree = CSharpSyntaxTree.ParseText("class C { }", path: "src/Заказы/Foo.cs");
+        var location = (await tree.GetRootAsync()).DescendantNodes().OfType<ClassDeclarationSyntax>().First().Identifier.GetLocation();
+        var diagnostic = Diagnostic.Create(
+            new DiagnosticDescriptor("V3001", "Title", message, "Category", DiagnosticSeverity.Warning, true),
+            location);
+
+        using var stream = new MemoryStream();
+        await JsonEmitter.WriteAsync([diagnostic], [], [], stream, CancellationToken.None);
+        var json = System.Text.Encoding.UTF8.GetString(stream.ToArray());
+
+        Assert.Contains(message, json, StringComparison.Ordinal);
+        Assert.Contains("src/Заказы/Foo.cs", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("\\u", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task WriteAsyncWithNoDiagnosticsAndNoFailsReturnsEmptyCollections()
     {
         using var stream = new MemoryStream();

@@ -21,4 +21,7 @@ internal sealed class AnalyzeOptions
     public IReadOnlyList<string> Rules { get; init; } = [];
 
     public IReadOnlyList<string> Tags { get; init; } = [];
+
+    /// <summary><c>--dependency-audit</c>: whether to list vulnerable dependencies and what an incomplete check means.</summary>
+    public DependencyAuditMode DependencyAudit { get; init; } = DependencyAuditMode.Report;
 }

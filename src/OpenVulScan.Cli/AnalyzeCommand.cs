@@ -1,10 +1,17 @@
 using System.CommandLine;
 using System.CommandLine.Invocation;
+using System.CommandLine.Parsing;
 
 namespace OpenVulScan;
 
 internal sealed class AnalyzeCommand : Command
 {
+    private readonly Option<string> _dependencyAuditOption = new Option<string>(
+        "--dependency-audit",
+        () => "report",
+        "Vulnerable NuGet dependencies: off, report (list them and incomplete checks), required (an incomplete check is failure V055)")
+        .FromAmong("off", "report", "required");
+
     public AnalyzeCommand()
         : base("analyze", "Analyze code for vulnerabilities")
     {
@@ -47,6 +54,7 @@ internal sealed class AnalyzeCommand : Command
         AddOption(rulesOption);
         AddOption(tagsOption);
         AddOption(prettyOption);
+        AddOption(_dependencyAuditOption);
 
         AddValidator(result =>
         {
@@ -96,6 +104,7 @@ internal sealed class AnalyzeCommand : Command
                         Suppress = suppress,
                         Rules = rules,
                         Tags = tags,
+                        DependencyAudit = DependencyAuditOf(context.ParseResult),
                     },
                     outputStream,
                     context.GetCancellationToken()).ConfigureAwait(false);
@@ -111,6 +120,15 @@ internal sealed class AnalyzeCommand : Command
             }
         });
     }
+
+    /// <summary>The <c>--dependency-audit</c> mode of a parsed <c>analyze</c> command line (default report).</summary>
+    internal static DependencyAuditMode DependencyAuditOf(ParseResult result) =>
+        (result.CommandResult.Command is AnalyzeCommand command ? result.GetValueForOption(command._dependencyAuditOption) : null) switch
+        {
+            "off" => DependencyAuditMode.Off,
+            "required" => DependencyAuditMode.Required,
+            _ => DependencyAuditMode.Report,
+        };
 
     /// <summary>Colour only for a person at a terminal: no output file, stdout not redirected, NO_COLOR unset or empty.</summary>
     internal static bool UseColor(string? output, bool outputRedirected, string? noColor) =>

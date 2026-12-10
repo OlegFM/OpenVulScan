@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -57,14 +58,60 @@ public sealed class DependencyAuditRunnerTests : IDisposable
         Assert.DoesNotContain(result.Fails, f => f.Code == "V055");
     }
 
+    [Fact]
+    public async Task AnalyzeReportModeListsTheGapAndExitsZero()
+    {
+        var (exitCode, json) = await AnalyzeAsync(DependencyAuditMode.Report);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(AuditSourceDown, Assert.Single(json.GetProperty("dependencyAuditGaps").EnumerateArray()).GetProperty("message").GetString());
+        Assert.Equal(0, json.GetProperty("fails").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task AnalyzeRequiredModeExitsOneWithV055()
+    {
+        var (exitCode, json) = await AnalyzeAsync(DependencyAuditMode.Required);
+
+        Assert.Equal(1, exitCode);
+        Assert.Equal("V055", Assert.Single(json.GetProperty("fails").EnumerateArray()).GetProperty("code").GetString());
+        Assert.Equal(0, json.GetProperty("dependencyAuditGaps").GetArrayLength());
+    }
+
     private async Task<AnalysisResult> RunAsync(DependencyAuditMode mode)
+    {
+        await PrepareAsync().ConfigureAwait(false);
+        return await AnalysisRunner.RunAsync(new AnalysisRequest(ProjectPath) { DependencyAudit = mode }, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private async Task<(int ExitCode, JsonElement Json)> AnalyzeAsync(DependencyAuditMode mode)
+    {
+        await PrepareAsync().ConfigureAwait(false);
+        using var stream = new MemoryStream();
+        var exitCode = await AnalyzeCommandHandler.ExecuteAsync(
+            new AnalyzeOptions
+            {
+                Path = ProjectPath,
+                Format = "json",
+                Output = null,
+                Include = null,
+                Exclude = null,
+                Suppress = null,
+                DependencyAudit = mode,
+            },
+            stream,
+            CancellationToken.None).ConfigureAwait(false);
+        using var document = JsonDocument.Parse(stream.ToArray());
+        return (exitCode, document.RootElement.Clone());
+    }
+
+    /// <summary>Restores the project and writes a NU1900 entry (vulnerability data unavailable) into its restore log.</summary>
+    private async Task PrepareAsync()
     {
         await ProjectRestore.RunAsync(_root, ProjectPath).ConfigureAwait(false);
         var assets = Path.Combine(_root, "Lib", "obj", "project.assets.json");
         var document = JsonNode.Parse(await File.ReadAllTextAsync(assets).ConfigureAwait(false))!.AsObject();
         document["logs"] = new JsonArray(new JsonObject { ["code"] = "NU1900", ["level"] = "Warning", ["message"] = AuditSourceDown });
         await File.WriteAllTextAsync(assets, document.ToJsonString()).ConfigureAwait(false);
-
-        return await AnalysisRunner.RunAsync(new AnalysisRequest(ProjectPath) { DependencyAudit = mode }, CancellationToken.None).ConfigureAwait(false);
     }
 }

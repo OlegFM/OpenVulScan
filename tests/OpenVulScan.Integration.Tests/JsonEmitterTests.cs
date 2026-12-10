@@ -25,7 +25,7 @@ public class JsonEmitterTests
             location);
 
         using var stream = new MemoryStream();
-        await JsonEmitter.WriteAsync([diagnostic], [], [], stream, CancellationToken.None);
+        await JsonEmitter.WriteAsync([diagnostic], [], [], stream, cancellationToken: CancellationToken.None);
         var json = System.Text.Encoding.UTF8.GetString(stream.ToArray());
 
         Assert.Contains(message, json, StringComparison.Ordinal);
@@ -41,7 +41,7 @@ public class JsonEmitterTests
             Location.None);
 
         using var stream = new MemoryStream();
-        await JsonEmitter.WriteAsync([diagnostic], [], [], stream, CancellationToken.None);
+        await JsonEmitter.WriteAsync([diagnostic], [], [], stream, cancellationToken: CancellationToken.None);
         var json = System.Text.Encoding.UTF8.GetString(stream.ToArray());
 
         Assert.DoesNotContain(((char)0x202E).ToString(), json, StringComparison.Ordinal);
@@ -56,7 +56,7 @@ public class JsonEmitterTests
         var diagnostics = new List<Diagnostic>();
         var fails = new List<AnalysisFail>();
 
-        await JsonEmitter.WriteAsync(diagnostics, fails, rules, stream, CancellationToken.None);
+        await JsonEmitter.WriteAsync(diagnostics, fails, rules, stream, cancellationToken: CancellationToken.None);
 
         stream.Position = 0;
         using var reader = new StreamReader(stream);
@@ -91,7 +91,7 @@ public class JsonEmitterTests
         var diagnostics = new List<Diagnostic> { diagnostic };
         var fails = new List<AnalysisFail>();
 
-        await JsonEmitter.WriteAsync(diagnostics, fails, rules, stream, CancellationToken.None);
+        await JsonEmitter.WriteAsync(diagnostics, fails, rules, stream, cancellationToken: CancellationToken.None);
 
         stream.Position = 0;
         using var reader = new StreamReader(stream);
@@ -126,7 +126,7 @@ public class JsonEmitterTests
         var diagnostics = new List<Diagnostic> { diagnostic };
         var fails = new List<AnalysisFail>();
 
-        await JsonEmitter.WriteAsync(diagnostics, fails, rules, stream, CancellationToken.None);
+        await JsonEmitter.WriteAsync(diagnostics, fails, rules, stream, cancellationToken: CancellationToken.None);
 
         stream.Position = 0;
         using var reader = new StreamReader(stream);
@@ -173,7 +173,7 @@ public class JsonEmitterTests
             new("F001", "Fail message", "src/Bar.cs", 5)
         };
 
-        await JsonEmitter.WriteAsync(diagnostics, fails, rules, stream, CancellationToken.None);
+        await JsonEmitter.WriteAsync(diagnostics, fails, rules, stream, cancellationToken: CancellationToken.None);
 
         stream.Position = 0;
         using var reader = new StreamReader(stream);

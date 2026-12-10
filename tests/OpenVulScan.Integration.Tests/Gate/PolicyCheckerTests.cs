@@ -942,6 +942,22 @@ public sealed class PolicyCheckerTests
     }
 
     [Fact]
+    public void RootManifestIsTreatedLikeTheConfigManifest()
+    {
+        const string path = "dotnet-tools.json";
+        var bumped = Manifest.Replace("1.0.0", "1.1.0", StringComparison.Ordinal);
+        var withEf = Manifest.Replace(
+            "\"openvulscan.cli\"", "\"dotnet-ef\": { \"version\": \"9.0.0\", \"commands\": [ \"dotnet-ef\" ] },\n    \"openvulscan.cli\"",
+            StringComparison.Ordinal);
+
+        var violation = Assert.Single(Check(Change(path, Manifest, bumped, added: [6], removed: [6])));
+        Assert.Equal((PolicyViolationKind.ProtectedFileChanged, path), (violation.Kind, violation.Path));
+        Assert.Contains("tool pin changed", violation.Detail, StringComparison.Ordinal);
+        Assert.Single(Check(Change(path, null, Manifest, added: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], status: 'A')));
+        Assert.Empty(Check(Change(path, Manifest, withEf, added: [5], removed: [])));
+    }
+
+    [Fact]
     public void ProtectedFileBroughtByOtherParentIsAllowed()
     {
         const string newConfig = "{ \"exclude\": [\"src/**\"] }\n";

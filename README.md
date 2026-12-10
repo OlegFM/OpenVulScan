@@ -157,7 +157,9 @@ stdout или в файл `--output`. `--worktree` анализирует фай
 
 ### Установка
 
-Закрепите опубликованную версию инструмента в `.config/dotnet-tools.json` и подключите хук:
+Закрепите опубликованную версию инструмента в манифесте инструментов и подключите хук. Гейт
+проверяет и защищает оба места, где SDK ищет манифест в корне репозитория: `dotnet-tools.json`
+(его создаёт `dotnet tool install` в .NET 10) и `.config/dotnet-tools.json`.
 
 ```bash
 dotnet tool restore && dotnet ovs hook install

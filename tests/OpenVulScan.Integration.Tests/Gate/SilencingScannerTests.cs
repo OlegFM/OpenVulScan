@@ -775,9 +775,13 @@ public sealed class SilencingScannerTests
         Assert.True(GateFileKinds.IsEvaluationFile("NuGet.Config"));
         Assert.True(GateFileKinds.IsEvaluationFile("directory.build.targets"));
         Assert.False(GateFileKinds.IsEvaluationFile("App.csproj"));
-        Assert.Equal([".openvulscan.json", "global.json", ".config/dotnet-tools.json"], GateFileKinds.ProtectedFiles);
+        Assert.Equal(
+            [".openvulscan.json", "global.json", ".config/dotnet-tools.json", "dotnet-tools.json"], GateFileKinds.ProtectedFiles);
         Assert.True(GateFileKinds.IsGateRelevant(".openvulscan.json", baseline));
         Assert.True(GateFileKinds.IsGateRelevant(".config/dotnet-tools.json", baseline));
+        Assert.True(GateFileKinds.IsGateRelevant("dotnet-tools.json", baseline));
+        Assert.True(GateFileKinds.IsToolManifest("Dotnet-Tools.json"));
+        Assert.False(GateFileKinds.IsToolManifest("src/dotnet-tools.json"));
         Assert.True(GateFileKinds.IsGateRelevant(baseline, baseline));
         Assert.True(GateFileKinds.IsGateRelevant("src/A.cs", baseline));
         Assert.False(GateFileKinds.IsGateRelevant("docs/a.md", baseline));

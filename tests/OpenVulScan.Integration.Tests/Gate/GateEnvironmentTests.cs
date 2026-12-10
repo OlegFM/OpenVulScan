@@ -191,9 +191,47 @@ public sealed class GateEnvironmentTests
         Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
         Assert.Equal("running ovs 0.1.0 but the repository pins 9.9.9", report.Notice);
         Assert.Equal(
-            "run 'dotnet tool restore' and make sure .config/dotnet-tools.json has no unstaged edits", report.Remedy);
+            "run 'dotnet tool restore' and make sure the tool manifest (.config/dotnet-tools.json, dotnet-tools.json) has no unstaged edits",
+            report.Remedy);
         Assert.Equal(0, analysis.Calls);
     }
+
+    [Fact]
+    public async Task RootManifestPinMismatchReturns2()
+    {
+        using var temp = await CreateAsync();
+        temp.WriteFile("dotnet-tools.json", PinManifest("9.9.9"));
+        await temp.CommitAllAsync("pin ovs in the root manifest");
+        await StageCleanChangeAsync(temp);
+        var analysis = new CountingAnalysis();
+
+        var report = await RunGateAsync(temp, Options(temp) with { RunningToolVersion = "0.1.0" }, analysis.RunAsync);
+
+        Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
+        Assert.Equal("running ovs 0.1.0 but the repository pins 9.9.9", report.Notice);
+        Assert.Equal(0, analysis.Calls);
+    }
+
+    [Fact]
+    public async Task EitherManifestPinMismatchReturns2()
+    {
+        using var temp = await CreateAsync();
+        temp.WriteFile(".config/dotnet-tools.json", PinManifest("0.1.0"));
+        temp.WriteFile("dotnet-tools.json", PinManifest("9.9.9"));
+        await temp.CommitAllAsync("pin ovs in both manifests");
+        await StageCleanChangeAsync(temp);
+        var analysis = new CountingAnalysis();
+
+        var report = await RunGateAsync(temp, Options(temp) with { RunningToolVersion = "0.1.0" }, analysis.RunAsync);
+
+        Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
+        Assert.Equal("running ovs 0.1.0 but the repository pins 9.9.9", report.Notice);
+        Assert.Equal(0, analysis.Calls);
+    }
+
+    private static string PinManifest(string version) =>
+        "{\n  \"version\": 1,\n  \"isRoot\": true,\n  \"tools\": {\n    \"openvulscan.cli\": {\n"
+        + "      \"version\": \"" + version + "\",\n      \"commands\": [\"ovs\"]\n    }\n  }\n}\n";
 
     [Fact]
     public async Task InvalidStagedConfigReturns3()

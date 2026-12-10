@@ -67,6 +67,7 @@ public class ProjectLoader
             var loadedProject = new LoadedProject(project.Name, project.FilePath!, compilation, diagnostics, workspaceDiagnostics)
             {
                 MissingAssetsFile = IsUnrestored(project),
+                AssetsFilePath = FindAssetsFile(project),
             };
 
             if (HasMissingSdk(workspaceDiagnostics))
@@ -143,6 +144,7 @@ public class ProjectLoader
                 loadedProject = new LoadedProject(project.Name, project.FilePath!, compilation, diagnostics, workspaceDiagnostics)
                 {
                     MissingAssetsFile = IsUnrestored(project),
+                    AssetsFilePath = FindAssetsFile(project),
                 };
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

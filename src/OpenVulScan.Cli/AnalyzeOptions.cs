@@ -4,7 +4,11 @@ internal sealed class AnalyzeOptions
 {
     public required string Path { get; init; }
 
+    /// <summary><c>sarif</c>, <c>json</c>, <c>text</c>, or <c>pretty</c> (set by <c>--pretty</c>).</summary>
     public required string Format { get; init; }
+
+    /// <summary>ANSI colour in the <c>pretty</c> report.</summary>
+    public bool Color { get; init; }
 
     public required string? Output { get; init; }
 

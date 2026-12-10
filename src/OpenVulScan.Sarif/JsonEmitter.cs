@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 
@@ -10,6 +12,8 @@ public static class JsonEmitter
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
+        // The report goes to files and terminals, never into HTML: keep non-ASCII text and '<>& as they are.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Converters = { new RuleDescriptorJsonConverter() },
     };
 
@@ -55,6 +59,7 @@ public static class JsonEmitter
             Fails = jsonFails,
         };
 
-        await JsonSerializer.SerializeAsync(outputStream, output, s_jsonOptions, cancellationToken).ConfigureAwait(false);
+        var json = BidiText.EscapeInJson(JsonSerializer.Serialize(output, s_jsonOptions));
+        await outputStream.WriteAsync(Encoding.UTF8.GetBytes(json), cancellationToken).ConfigureAwait(false);
     }
 }

@@ -74,6 +74,10 @@ terminal, and real characters in every JSON output.
 - Report text in English; the sketch in the conversation had a Russian summary line.
 - Relative paths, colour rules and `NO_COLOR`, and `--pretty` with `--format` being an error.
 - SARIF indented always.
+- Final review (2026-12-10): the relaxed encoder writes bidi override and isolate controls
+  (U+202A to U+202E, U+2066 to U+2069) raw, which the default encoder escaped; all four JSON outputs
+  and the pretty report write them as `\uXXXX` (`BidiText`), so analysed input cannot reorder text in
+  a terminal. Control characters in the pretty report are escaped the same way.
 - The relaxed encoder in the four outputs listed in goal 3, and nowhere else (the gate's canonical JSON
   in `PolicyChecker` and the guard stay unchanged).
 

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -130,6 +131,51 @@ public class SarifWriterTests
         using var doc = JsonDocument.Parse(stream);
         var rule = doc.RootElement.GetProperty("runs")[0].GetProperty("tool").GetProperty("driver").GetProperty("rules")[0];
         Assert.Equal("T1", rule.GetProperty("shortDescription").GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void WriteKeepsNonAsciiAndPunctuationUnescaped()
+    {
+        const string message = "Переменная 'имя' — List<int> & co";
+
+        var json = WriteOne(message, "src/Заказы/Foo.cs");
+
+        Assert.Contains(message, json, StringComparison.Ordinal);
+        Assert.Contains("src/Заказы/Foo.cs", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("\\u", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WriteEscapesBidiControls()
+    {
+        var json = WriteOne("a" + (char)0x202E + "b" + (char)0x2066 + "c", "src/Foo.cs");
+
+        Assert.DoesNotContain(((char)0x202E).ToString(), json, StringComparison.Ordinal);
+        Assert.DoesNotContain(((char)0x2066).ToString(), json, StringComparison.Ordinal);
+        Assert.Contains("a\\u202Eb\\u2066c", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WriteIsIndented()
+    {
+        var json = WriteOne("Message", "src/Foo.cs");
+
+        Assert.Contains("\n  ", json, StringComparison.Ordinal);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("2.1.0", doc.RootElement.GetProperty("version").GetString());
+    }
+
+    private static string WriteOne(string message, string path)
+    {
+        var tree = CSharpSyntaxTree.ParseText("class C { }", path: path);
+        var location = tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().First().Identifier.GetLocation();
+        var diagnostic = Diagnostic.Create(
+            new DiagnosticDescriptor("V3001", "Title", message, "Category", DiagnosticSeverity.Warning, true),
+            location);
+
+        using var stream = new MemoryStream();
+        new SarifWriter("OpenVulScan", "1.0.0").Write([diagnostic], [], [], stream);
+        return Encoding.UTF8.GetString(stream.ToArray());
     }
 
     private sealed class DummyRule1 { }

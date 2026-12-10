@@ -9,6 +9,18 @@ namespace OpenVulScan.Tests;
 public class RulesListCommandTests
 {
     [Fact]
+    public async Task RulesListJsonHasNoUnicodeEscapes()
+    {
+        using var stream = new MemoryStream();
+
+        var result = await RulesListCommandHandler.ExecuteAsync("json", enabledOnly: false, stream);
+
+        Assert.Equal(0, result);
+        var output = System.Text.Encoding.UTF8.GetString(stream.ToArray());
+        Assert.DoesNotContain("\\u", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task RulesListTextFormatReturnsTableWithHeaders()
     {
         using var stream = new MemoryStream();

@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.CodeAnalysis;
@@ -14,7 +16,10 @@ public sealed class SarifWriter
     private static readonly JsonSerializerOptions s_options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented = true,
+        // SARIF goes to files and terminals, never into HTML: keep non-ASCII text and '<>& as they are.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     private readonly string _toolName;
@@ -29,6 +34,7 @@ public sealed class SarifWriter
     public void Write(IReadOnlyList<Diagnostic> diagnostics, IReadOnlyList<AnalysisFail> fails, IReadOnlyList<RuleDescriptor> rules, Stream output)
     {
         ArgumentNullException.ThrowIfNull(fails);
+        ArgumentNullException.ThrowIfNull(output);
 
         var results = diagnostics.Select(d => new SarifResult(
             RuleId: d.Id,
@@ -89,7 +95,7 @@ public sealed class SarifWriter
                     Results: results)
             });
 
-        JsonSerializer.Serialize(output, log, s_options);
+        output.Write(Encoding.UTF8.GetBytes(BidiText.EscapeInJson(JsonSerializer.Serialize(log, s_options))));
     }
 
     private static string MapSeverity(DiagnosticSeverity severity) => severity switch

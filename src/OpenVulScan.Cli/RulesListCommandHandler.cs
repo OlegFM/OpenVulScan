@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace OpenVulScan;
@@ -9,6 +11,8 @@ internal sealed class RulesListCommandHandler
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
+        // The list goes to files and terminals, never into HTML: keep non-ASCII text and '<>& as they are.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     public static async Task<int> ExecuteAsync(string format, bool enabledOnly, Stream outputStream)
@@ -59,7 +63,8 @@ internal sealed class RulesListCommandHandler
             Capabilities = r.Capabilities.ToString(),
         }).ToList();
 
-        await JsonSerializer.SerializeAsync(outputStream, data, s_jsonOptions).ConfigureAwait(false);
+        var json = BidiText.EscapeInJson(JsonSerializer.Serialize(data, s_jsonOptions));
+        await outputStream.WriteAsync(Encoding.UTF8.GetBytes(json)).ConfigureAwait(false);
     }
 
     private static async Task WriteTextAsync(IReadOnlyList<RuleDescriptor> rules, Stream outputStream)

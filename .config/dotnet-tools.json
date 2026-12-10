@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "isRoot": true,
+  "tools": {
+    "openvulscan.cli": {
+      "version": "0.1.0-preview.2",
+      "commands": [
+        "ovs"
+      ],
+      "rollForward": false
+    }
+  }
+}

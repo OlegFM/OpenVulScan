@@ -11,6 +11,9 @@ Open-source статический анализатор C# с целевым п�
 ## Быстрый старт
 
 ```bash
+# Один раз после клонирования: восстановить закреплённый ovs и подключить commit gate (раздел ниже)
+dotnet tool restore && dotnet ovs hook install
+
 # Сборка
 dotnet build
 

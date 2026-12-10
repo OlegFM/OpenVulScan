@@ -47,7 +47,23 @@ bd close <id>         # Complete work
 - NEVER stop before pushing - that leaves work stranded locally
 - NEVER say "ready to push when you are" - YOU must push
 - If push fails, resolve and retry until it succeeds
+- Exception: a change the OpenVulScan gate refuses (exit 2, unresolvable exit 3, or a suspected analyzer false positive) is NOT pushed and NOT bypassed — record it per the commit-gate section and report it in the hand-off.
 <!-- END BEADS INTEGRATION -->
+
+## OpenVulScan commit gate
+
+This repository gates its own commits (ADR-005). The `pre-commit` hook runs `dotnet ovs gate` (the tool pinned in `.config/dotnet-tools.json`) on every commit, so run `git commit` with a 600000 ms Bash timeout. Exit codes and what to do:
+
+- **0** — passed. Commits without C# changes take the fast path.
+- **1** — new findings: fix the code and commit again. Findings listed under "may predate it" are still yours to fix or report.
+- **3** — policy violation: revert the listed changes (the printed restore commands are allowed). If that is impossible, follow "Refused change" below.
+- **2** — the analysis did not run: stop. Do not run the printed fix yourself; report it to the human.
+
+Never add `// ovs:` comments, `[SuppressMessage("OpenVulScan", …)]`, baseline entries, or changes to `.openvulscan.json`, the tool pin or `global.json`. Never bypass the hook (`--no-verify`, `-n`, `core.hooksPath`, aliases, environment tricks).
+
+Legacy (baselined) findings are not yours to fix during unrelated work — only when the human explicitly asks, via `/openvulscan:fix`, one rule family per commit.
+
+**Refused change** (a suspected analyzer false positive, a finding you cannot fix with a correct code change, or an exit 3 you cannot resolve): leave the change uncommitted, file a bd issue with the gate output and a minimal repro, tell the human, and continue only with unrelated work.
 
 ## Project Overview
 

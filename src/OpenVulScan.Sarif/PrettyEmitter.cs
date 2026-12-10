@@ -87,9 +87,10 @@ public static class PrettyEmitter
             _ => "hidden",
         };
         var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        var code = Visible(diagnostic.Id);
         if (!diagnostic.Location.IsInSource)
         {
-            return new Finding(null, 0, 0, severity, diagnostic.Id, message);
+            return new Finding(null, 0, 0, severity, code, message);
         }
 
         var span = diagnostic.Location.GetLineSpan();
@@ -98,24 +99,58 @@ public static class PrettyEmitter
             span.StartLinePosition.Line + 1,
             span.StartLinePosition.Character + 1,
             severity,
-            diagnostic.Id,
+            code,
             message);
     }
 
-    /// <summary>Relative to <paramref name="baseDirectory"/> when the file is under it; otherwise as given.</summary>
+    /// <summary>
+    /// Relative to <paramref name="baseDirectory"/> when the file is under it; otherwise as given. Control and bidi
+    /// characters are shown escaped (<see cref="Visible"/>).
+    /// </summary>
     private static string DisplayPath(string path, string baseDirectory)
     {
         if (!Path.IsPathRooted(path))
         {
-            return path;
+            return Visible(path);
         }
 
         var relative = Path.GetRelativePath(baseDirectory, path);
         var outside = Path.IsPathRooted(relative)
             || relative == ".."
             || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
-        return outside ? path : relative;
+        return Visible(outside ? path : relative);
     }
+
+    /// <summary>
+    /// Paths, codes and messages come from analysed code and MSBuild: a control character (ESC, BEL, C1) or a bidi
+    /// override/isolate would be executed or reorder text in the terminal, so it is written as <c>\uXXXX</c>.
+    /// Tab is kept. Only the emitter's own colour codes reach the terminal raw.
+    /// </summary>
+    private static string Visible(string text)
+    {
+        if (!text.Any(NeedsEscape))
+        {
+            return text;
+        }
+
+        var builder = new StringBuilder(text.Length + 16);
+        foreach (var c in text)
+        {
+            if (NeedsEscape(c))
+            {
+                builder.Append(CultureInfo.InvariantCulture, $"\\u{(int)c:X4}");
+            }
+            else
+            {
+                builder.Append(c);
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool NeedsEscape(char c) =>
+        (char.IsControl(c) && c != '\t') || c is >= '‪' and <= '‮' or >= '⁦' and <= '⁩';
 
     private static List<string> GroupLines(string header, bool located, List<Finding> group, bool color)
     {
@@ -161,8 +196,9 @@ public static class PrettyEmitter
                 : (fail.Line is { } line
                     ? string.Create(CultureInfo.InvariantCulture, $"{DisplayPath(fail.FilePath, baseDirectory)}:{line}")
                     : DisplayPath(fail.FilePath, baseDirectory)) + "  ";
-            var prefix = "  " + Paint(fail.Code, Red, color) + "  " + where;
-            AddMessage(lines, prefix, 2 + fail.Code.Length + 2 + where.Length, fail.Message);
+            var code = Visible(fail.Code);
+            var prefix = "  " + Paint(code, Red, color) + "  " + where;
+            AddMessage(lines, prefix, 2 + code.Length + 2 + where.Length, fail.Message);
         }
 
         return lines;
@@ -172,10 +208,10 @@ public static class PrettyEmitter
     private static void AddMessage(List<string> lines, string prefix, int messageColumn, string message)
     {
         var parts = message.ReplaceLineEndings("\n").Split('\n');
-        lines.Add(prefix + parts[0]);
+        lines.Add(prefix + Visible(parts[0]));
         for (var i = 1; i < parts.Length; i++)
         {
-            lines.Add(new string(' ', messageColumn) + parts[i]);
+            lines.Add(new string(' ', messageColumn) + Visible(parts[i]));
         }
     }
 

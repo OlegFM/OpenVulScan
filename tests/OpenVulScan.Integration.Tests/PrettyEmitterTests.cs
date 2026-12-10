@@ -192,6 +192,25 @@ public sealed class PrettyEmitterTests
     }
 
     [Fact]
+    public async Task ControlAndBidiCharactersAreShownEscaped()
+    {
+        var output = await WriteAsync(
+            [At("src/\u001b]0;title\u0007A.cs", 1, 1, "V3001", DiagnosticSeverity.Warning, "a\u001b[2Jb‮c\td")],
+            [new AnalysisFail("V052", "x\u009by⁦z", "p\u0007.csproj", null)],
+            color: false);
+
+        foreach (var c in new[] { '\u001b', '\u0007', '\u009b', '‮', '⁦' })
+        {
+            Assert.DoesNotContain(c.ToString(), output, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("src/\\u001B]0;title\\u0007A.cs", output, StringComparison.Ordinal);
+        Assert.Contains("a\\u001B[2Jb\\u202Ec\td", output, StringComparison.Ordinal);
+        Assert.Contains("p\\u0007.csproj", output, StringComparison.Ordinal);
+        Assert.Contains("x\\u009By\\u2066z", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task CyrillicSurvivesAsUtf8()
     {
         using var stream = new MemoryStream();

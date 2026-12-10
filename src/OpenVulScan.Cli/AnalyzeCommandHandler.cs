@@ -46,7 +46,7 @@ internal sealed class AnalyzeCommandHandler
             var fails = result.Fails;
             var registry = result.Registry;
 
-            await WriteOutputAsync(filteredDiagnostics, fails, registry.GetAll(), options.Format, outputStream, cancellationToken).ConfigureAwait(false);
+            await WriteOutputAsync(filteredDiagnostics, fails, registry.GetAll(), options, outputStream, cancellationToken).ConfigureAwait(false);
 
             var hasErrors = filteredDiagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
             var hasFails = fails.Count > 0;
@@ -84,10 +84,11 @@ internal sealed class AnalyzeCommandHandler
         IReadOnlyList<Diagnostic> diagnostics,
         IReadOnlyList<AnalysisFail> fails,
         IReadOnlyList<RuleDescriptor> rules,
-        string format,
+        AnalyzeOptions options,
         Stream outputStream,
         CancellationToken cancellationToken)
     {
+        var format = options.Format;
         if (string.Equals(format, "sarif", StringComparison.OrdinalIgnoreCase))
         {
             WriteSarif(diagnostics, fails, rules, outputStream);
@@ -99,6 +100,11 @@ internal sealed class AnalyzeCommandHandler
         else if (string.Equals(format, "text", StringComparison.OrdinalIgnoreCase))
         {
             await TextEmitter.WriteAsync(diagnostics, fails, outputStream, cancellationToken).ConfigureAwait(false);
+        }
+        else if (string.Equals(format, "pretty", StringComparison.OrdinalIgnoreCase))
+        {
+            await PrettyEmitter.WriteAsync(diagnostics, fails, outputStream, Environment.CurrentDirectory, options.Color, cancellationToken)
+                .ConfigureAwait(false);
         }
         else
         {

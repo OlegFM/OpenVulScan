@@ -36,6 +36,7 @@ internal sealed class AnalyzeCommand : Command
 
         var rulesOption = new Option<string?>("--rules", () => null, "Only run these rule codes (comma-separated)");
         var tagsOption = new Option<string?>("--tags", () => null, "Only run rules carrying these tags (comma-separated)");
+        var prettyOption = new Option<bool>("--pretty", "Human-readable report for the terminal (grouped by file, coloured)");
 
         AddArgument(pathArgument);
         AddOption(formatOption);
@@ -45,11 +46,21 @@ internal sealed class AnalyzeCommand : Command
         AddOption(suppressOption);
         AddOption(rulesOption);
         AddOption(tagsOption);
+        AddOption(prettyOption);
+
+        AddValidator(result =>
+        {
+            if (result.GetValueForOption(prettyOption) && result.FindResultFor(formatOption) is { IsImplicit: false })
+            {
+                result.ErrorMessage = "--pretty cannot be combined with --format";
+            }
+        });
 
         this.SetHandler(async (InvocationContext context) =>
         {
             var path = context.ParseResult.GetValueForArgument(pathArgument);
-            var format = context.ParseResult.GetValueForOption(formatOption) ?? "sarif";
+            var pretty = context.ParseResult.GetValueForOption(prettyOption);
+            var format = pretty ? "pretty" : context.ParseResult.GetValueForOption(formatOption) ?? "sarif";
             var output = context.ParseResult.GetValueForOption(outputOption);
             var include = context.ParseResult.GetValueForOption(includeOption);
             var exclude = context.ParseResult.GetValueForOption(excludeOption);
@@ -78,6 +89,7 @@ internal sealed class AnalyzeCommand : Command
                     {
                         Path = path,
                         Format = format,
+                        Color = pretty && UseColor(output, Console.IsOutputRedirected, Environment.GetEnvironmentVariable("NO_COLOR")),
                         Output = output,
                         Include = include,
                         Exclude = exclude,
@@ -99,4 +111,8 @@ internal sealed class AnalyzeCommand : Command
             }
         });
     }
+
+    /// <summary>Colour only for a person at a terminal: no output file, stdout not redirected, NO_COLOR unset or empty.</summary>
+    internal static bool UseColor(string? output, bool outputRedirected, string? noColor) =>
+        string.IsNullOrEmpty(output) && !outputRedirected && string.IsNullOrEmpty(noColor);
 }

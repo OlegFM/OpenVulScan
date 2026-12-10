@@ -75,6 +75,7 @@ dotnet test --filter "FullyQualifiedName~V3001Tests"
 
 # Run the CLI against a solution / project
 dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.slnx
+dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.slnx --pretty   # grouped report for the terminal (not with --format)
 dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.csproj --format sarif --output result.sarif
 dotnet run --project src/OpenVulScan.Cli -- rules list
 dotnet run --project src/OpenVulScan.Cli -- baseline create OpenVulScan.slnx

@@ -17,9 +17,33 @@ dotnet build
 # Запуск тестов
 dotnet test
 
-# Анализ solution (в будущем)
-dotnet run --project src/OpenVulScan.Cli -- analyze MyApp.sln
+# Анализ solution: отчёт для чтения в терминале
+dotnet run --project src/OpenVulScan.Cli -- analyze MyApp.sln --pretty
 ```
+
+### Форматы вывода `analyze`
+
+По умолчанию `analyze` пишет SARIF 2.1.0 (с отступами) в stdout или в файл `--output`; `--format json`
+и `--format text` дают JSON и по строке на находку. Во всех JSON-выводах (`analyze`, `rules list`,
+`gate`) кириллица и символы `'`, `<`, `>`, `&` записываются как есть, без `\uXXXX`.
+
+`--pretty` печатает отчёт для человека: находки сгруппированы по файлам (пути относительно текущего
+каталога), колонки выровнены, в конце итог.
+
+```text
+src/App/Report.cs
+  7:5  warning  V3022  Expression 'x > 0' is always true
+
+src/App/UserService.cs
+  12:9   warning  V3001  Identical sub-expressions 'a == b' on both sides of '&&'
+  40:17  error    V3080  Possible null dereference of 'user'
+
+3 findings (1 error, 2 warnings) in 2 files, 0 analysis failures
+```
+
+Цвет включается только при выводе в терминал: при `--output`, перенаправлении в файл или конвейер и
+при заданной переменной `NO_COLOR` отчёт выходит без цвета. Управляющие символы из путей и сообщений
+показываются как `\uXXXX`. `--pretty` вместе с `--format` — ошибка.
 
 ## Дорожная карта
 

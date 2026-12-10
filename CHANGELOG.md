@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- **`ovs analyze --pretty`** — a report for people in the terminal: findings grouped by file (paths
+  relative to the current directory when under it), aligned columns, a `(no location)` group, an
+  `Analysis failures` section and a summary line. Colour only when writing to a terminal (no
+  `--output`, stdout not redirected, `NO_COLOR` unset); control and bidi characters from paths and
+  messages are shown as `\uXXXX`. `--pretty` with `--format` is a usage error.
+
+### Changed
+
+- JSON outputs (`analyze --format sarif|json`, `rules list --format json`, `gate --format json`) keep
+  non-ASCII text (Cyrillic paths and messages) and `'`, `<`, `>`, `&` as they are instead of
+  `\uXXXX`.
+- SARIF is written indented.
+
 ## [0.1.0-preview.1] - 2026-12-10
 
 First release of the `ovs` dotnet tool (`OpenVulScan.Cli`) on nuget.org.

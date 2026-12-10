@@ -203,6 +203,8 @@ internal static class GateRunner
             // Never null: a null overlay would keep the compile_commands.json ad-hoc fallback alive (silent partial analysis).
             Overlay = snapshot?.Overlay ?? s_noOverlay,
             UnsuppressibleLines = policy is null ? null : await UnsuppressibleLinesAsync(repo, policy, ct).ConfigureAwait(false),
+            // The gate prints no dependency section: only an incomplete check in required mode (V055) matters.
+            DependencyAudit = config.DependencyAudit == DependencyAuditMode.Required ? DependencyAuditMode.Required : DependencyAuditMode.Off,
         };
         if (options.ChangeCurrentDirectory)
         {

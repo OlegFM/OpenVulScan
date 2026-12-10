@@ -135,4 +135,26 @@ public class OpenVulScanConfigLoaderTests
 
         Assert.IsAssignableFrom<System.Text.Json.JsonException>(ex.InnerException);
     }
+
+    [Fact]
+    public void DependencyAuditDefaultsToReport() =>
+        Assert.Equal(DependencyAuditMode.Report, OpenVulScanConfigLoader.Parse("""{ "solution": "A.slnx" }""").DependencyAudit);
+
+    [Theory]
+    [InlineData("off", DependencyAuditMode.Off)]
+    [InlineData("report", DependencyAuditMode.Report)]
+    [InlineData("required", DependencyAuditMode.Required)]
+    public void DependencyAuditParsesEachMode(string value, DependencyAuditMode expected) =>
+        Assert.Equal(expected, OpenVulScanConfigLoader.Parse($$"""{ "solution": "A.slnx", "dependencyAudit": "{{value}}" }""").DependencyAudit);
+
+    [Theory]
+    [InlineData("\"Required\"")]
+    [InlineData("\"strict\"")]
+    [InlineData("true")]
+    public void UnknownDependencyAuditIsAConfigError(string value)
+    {
+        var ex = Assert.Throws<ConfigException>(() => OpenVulScanConfigLoader.Parse($$"""{ "solution": "A.slnx", "dependencyAudit": {{value}} }"""));
+
+        Assert.Equal(".openvulscan.json: 'dependencyAudit' must be one of: off, report, required.", ex.Message);
+    }
 }

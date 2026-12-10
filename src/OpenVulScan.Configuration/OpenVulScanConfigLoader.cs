@@ -45,6 +45,7 @@ public static class OpenVulScanConfigLoader
         var baseline = DefaultBaseline;
         IReadOnlyList<string> gateRules = [];
         IReadOnlyList<string> exclude = [];
+        var dependencyAudit = DependencyAuditMode.Report;
 
         foreach (var property in root.EnumerateObject())
         {
@@ -62,6 +63,9 @@ public static class OpenVulScanConfigLoader
                 case "exclude":
                     exclude = ReadStringArray(property.Value, "exclude", isPath: true);
                     break;
+                case "dependencyAudit":
+                    dependencyAudit = ReadDependencyAudit(property.Value);
+                    break;
                 default:
                     throw new ConfigException($"{FileName}: unknown property '{property.Name}'.");
             }
@@ -72,8 +76,17 @@ public static class OpenVulScanConfigLoader
             throw new ConfigException($"{FileName}: required property 'solution' is missing.");
         }
 
-        return new OpenVulScanConfig(solution, baseline, gateRules, exclude);
+        return new OpenVulScanConfig(solution, baseline, gateRules, exclude) { DependencyAudit = dependencyAudit };
     }
+
+    private static DependencyAuditMode ReadDependencyAudit(JsonElement element) =>
+        (element.ValueKind == JsonValueKind.String ? element.GetString() : null) switch
+        {
+            "off" => DependencyAuditMode.Off,
+            "report" => DependencyAuditMode.Report,
+            "required" => DependencyAuditMode.Required,
+            _ => throw new ConfigException($"{FileName}: 'dependencyAudit' must be one of: off, report, required."),
+        };
 
     private static IReadOnlyList<string> ReadGate(JsonElement gate)
     {

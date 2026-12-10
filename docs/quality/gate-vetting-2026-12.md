@@ -130,6 +130,21 @@ Priority 2 unless noted. Minimal repros and root causes are in the bead descript
 - Approved exclude: `tests/OpenVulScan.Rules.Tests/TestData/**`
 - Approved on: 2026-12-09 by the project owner
 
+## 7. Gate latency on OpenVulScan (T25, 2026-12-10)
+
+Pinned tool `ovs` 0.1.0-preview.2 (nuget.org), gate rules `V3004`, baseline 1 entry; AMD Ryzen 9
+5950X (32 threads), 64 GB, Windows 11, warm NuGet cache, after `dotnet restore`.
+
+| Measurement | Wall time |
+|---|---|
+| `dotnet ovs analyze OpenVulScan.slnx --rules V3004` | 10.6 s |
+| `git commit` of a staged C# file with a V3004 bug (hook, blocked with exit 1) | 12.5 s |
+| `dotnet ovs gate --worktree` (clean tree, exit 0) | 11 s |
+| `dotnet ovs gate` with only this report staged (fast path) | 0.42–0.45 s (3 runs) |
+
+Thresholds from the plan: gate at most analyze + 10 s (12.5 s against 20.6 s: holds); a
+docs-only commit within 2 s (see the fast-path row).
+
 ## Appendix: every triage row (165)
 
 Verdicts and reasons are as written by the triage agents.

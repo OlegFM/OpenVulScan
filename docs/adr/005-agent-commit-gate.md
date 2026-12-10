@@ -81,8 +81,10 @@ bypass, and does not commit that change: it leaves the work uncommitted, records
 the human will see it, and stops.
 
 **7. A pinned, published tool.** Every repository, OpenVulScan included, pins a published
-version of the `ovs` dotnet tool in `.config/dotnet-tools.json`. The gate refuses (exit 2) when
-the running version differs from the pin, and never runs an analyzer built from the code being
+version of the `ovs` dotnet tool in a repo-root tool manifest: `.config/dotnet-tools.json` or
+`dotnet-tools.json`, which `dotnet tool install` creates by default since .NET 10 (both added
+2026-12-10, ovs-tri.31). The gate refuses (exit 2) when the running version differs from the pin
+in either manifest, and never runs an analyzer built from the code being
 committed, so an agent cannot pass by weakening a rule. Changing the pin is a protected-file
 change and a human step. In the same commit the human runs
 `ovs baseline update --rules <gate.rules>` (plain `update` exits 2: it requires `--rules` or
@@ -97,7 +99,7 @@ spec's `Amendments (2026-12-09 plan)` section. They override the spec text where
 honest-but-mistaken agent, not the authority: the commit gate (exit 3 on protected files), the
 `pre-commit` hook and the CI range gate decide. It denies commands and edits that would switch
 the gate off or hide findings (`--no-verify`, hook and config edits, git plumbing that writes
-commits or refs without hooks, new suppressions, the whole `.config/dotnet-tools.json`).
+commits or refs without hooks, new suppressions, the whole `.config/dotnet-tools.json` and `dotnet-tools.json`).
 - *Fail-closed.* Anything the guard cannot check is denied: parse limits, the 2 s time budget per
   shell command (edit decisions are bounded by the caps only), the caps below, unreadable input, any internal error. Caps: input 8 MB, edited text
   32 MB, brace alternatives 64, nesting depth 16, listings, operands and script-block producers

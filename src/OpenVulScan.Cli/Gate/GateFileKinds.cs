@@ -21,6 +21,13 @@ internal static class GateFileKinds
     public const string ConfigPath = ".openvulscan.json";
     public const string GlobalJsonPath = "global.json";
     public const string ToolManifestPath = ".config/dotnet-tools.json";
+
+    /// <summary>The manifest <c>dotnet tool install</c> creates next to <c>.git</c> by default since .NET 10.</summary>
+    public const string RootToolManifestPath = "dotnet-tools.json";
+
+    /// <summary>Both repo-root tool manifests the SDK reads; either may pin ovs.</summary>
+    public static IReadOnlyList<string> ToolManifestPaths { get; } = [ToolManifestPath, RootToolManifestPath];
+
     public const string ToolManifestKey = "openvulscan.cli";
 
     private static readonly string[] s_msBuildXmlSuffixes = [".csproj", ".props", ".targets", ".csproj.user", ".projitems"];
@@ -33,8 +40,8 @@ internal static class GateFileKinds
     /// <summary>Package sources and restore settings; protected in every directory (ruling R28).</summary>
     public const string NuGetConfigName = "NuGet.config";
 
-    /// <summary>Repo-root files only a human may change: the gate config, the SDK pin and the tool manifest.</summary>
-    public static IReadOnlyList<string> ProtectedFiles { get; } = [ConfigPath, GlobalJsonPath, ToolManifestPath];
+    /// <summary>Repo-root files only a human may change: the gate config, the SDK pin and the tool manifests.</summary>
+    public static IReadOnlyList<string> ProtectedFiles { get; } = [ConfigPath, GlobalJsonPath, .. ToolManifestPaths];
 
     public static bool IsCSharp(string path) => GetCategory(path) == GateFileCategory.CSharp;
 
@@ -57,6 +64,8 @@ internal static class GateFileKinds
     public static bool IsProtected(string path) =>
         ProtectedFiles.Any(p => SamePath(p, path))
         || string.Equals(FileName(path), NuGetConfigName, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsToolManifest(string path) => ToolManifestPaths.Any(p => SamePath(p, path));
 
     public static bool IsBaseline(string path, string baselinePath) => SamePath(path, baselinePath);
 

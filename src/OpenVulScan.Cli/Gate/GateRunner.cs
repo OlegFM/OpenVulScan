@@ -34,7 +34,7 @@ internal static class GateRunner
     private const string Head = "HEAD";
 
     private const string ToolRemedy =
-        "run 'dotnet tool restore' and make sure .config/dotnet-tools.json has no unstaged edits";
+        "run 'dotnet tool restore' and make sure the tool manifest (.config/dotnet-tools.json, dotnet-tools.json) has no unstaged edits";
 
     private static readonly TimeSpan s_defaultDeadline = TimeSpan.FromMinutes(9);
 
@@ -167,15 +167,19 @@ internal static class GateRunner
             return DidNotRun(report, rulesProblem);
         }
 
-        var manifest = await ReadAsync(repo, GateFileKinds.ToolManifestPath, worktree, ct).ConfigureAwait(false);
-        if (!worktree)
+        var running = options.RunningToolVersion ?? CurrentToolVersion();
+        foreach (var manifestPath in GateFileKinds.ToolManifestPaths)
         {
-            manifest ??= await repo.ReadCommitFileAsync(Head, GateFileKinds.ToolManifestPath, ct).ConfigureAwait(false);
-        }
+            var manifest = await ReadAsync(repo, manifestPath, worktree, ct).ConfigureAwait(false);
+            if (!worktree)
+            {
+                manifest ??= await repo.ReadCommitFileAsync(Head, manifestPath, ct).ConfigureAwait(false);
+            }
 
-        if (ToolPinProblem(manifest, options.RunningToolVersion ?? CurrentToolVersion()) is { } pinProblem)
-        {
-            return DidNotRun(report, pinProblem, ToolRemedy);
+            if (ToolPinProblem(manifest, manifestPath, running) is { } pinProblem)
+            {
+                return DidNotRun(report, pinProblem, ToolRemedy);
+            }
         }
 
         // Step 7: the index snapshot; MSBuild reads project files from disk, so they cannot be overlaid.
@@ -357,9 +361,10 @@ internal static class GateRunner
 
     /// <summary>
     /// Amendment A6: the version of the manifest's <c>openvulscan.cli</c> entry must be the running one
-    /// (OrdinalIgnoreCase). No manifest or no entry: nothing to check.
+    /// (OrdinalIgnoreCase). Called for each of <see cref="GateFileKinds.ToolManifestPaths"/>; no manifest or no
+    /// entry: nothing to check.
     /// </summary>
-    private static string? ToolPinProblem(string? manifest, string running)
+    private static string? ToolPinProblem(string? manifest, string manifestPath, string running)
     {
         if (manifest is null)
         {
@@ -391,7 +396,7 @@ internal static class GateRunner
         }
         catch (JsonException ex)
         {
-            return $"{GateFileKinds.ToolManifestPath} is not valid JSON: {ex.Message}";
+            return $"{manifestPath} is not valid JSON: {ex.Message}";
         }
 
         var mismatches = pins.Where(pin => !string.Equals(pin, running, StringComparison.OrdinalIgnoreCase)).ToList();

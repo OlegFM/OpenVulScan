@@ -1,0 +1,8 @@
+{
+  "solution": "OpenVulScan.slnx",
+  "baseline": ".openvulscan/baseline.tsv",
+  "gate": {
+    "rules": ["V3004"]
+  },
+  "exclude": ["tests/OpenVulScan.Rules.Tests/TestData/**"]
+}

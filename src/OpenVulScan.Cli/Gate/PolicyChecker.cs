@@ -514,7 +514,7 @@ internal static partial class PolicyChecker
 
             var existed = ExistedOnOldSide(change, path);
             var isNewSide = GateFileKinds.SamePath(path, change.Path);
-            var problem = GateFileKinds.SamePath(path, GateFileKinds.ToolManifestPath)
+            var problem = GateFileKinds.IsToolManifest(path)
                 ? ManifestProblem(file, path, existed)
                 : isNewSide && BroughtByOtherParent(file, other => string.Equals(other, file.NewText, StringComparison.Ordinal))
                     ? null

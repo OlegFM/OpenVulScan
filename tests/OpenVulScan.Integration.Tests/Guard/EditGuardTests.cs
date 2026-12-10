@@ -72,6 +72,7 @@ public sealed class EditGuardTests
     [Theory]
     [InlineData(".openvulscan.json")]
     [InlineData(".config/dotnet-tools.json")]
+    [InlineData("dotnet-tools.json")]
     [InlineData("global.json")]
     [InlineData(".openvulscan/baseline.tsv")]
     [InlineData(".git/hooks/pre-commit")]

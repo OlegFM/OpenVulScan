@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- The OpenVulScan repository gates its own commits with the published tool: `ovs` 0.1.0-preview.2
+  pinned in `.config/dotnet-tools.json`, gate rule V3004, baseline `.openvulscan/baseline.tsv`.
+  Contributors run `dotnet tool restore && dotnet ovs hook install` once after cloning.
+
+### Fixed
+
+- The commit gate and the Claude Code guard treat the repo-root `dotnet-tools.json` (the manifest
+  `dotnet tool install` creates by default since .NET 10) like `.config/dotnet-tools.json`: the gate
+  checks the `openvulscan.cli` pin in each manifest present (exit 2 on a mismatch), and both are
+  protected files for the gate policy and the guard. Before, a pin in the root manifest was neither
+  checked nor protected.
+
 ## [0.1.0-preview.2] - 2026-12-10
 
 ### Added

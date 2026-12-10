@@ -10,6 +10,21 @@ All notable changes to this project are documented in this file. The format is b
 - The OpenVulScan repository gates its own commits with the published tool: `ovs` 0.1.0-preview.2
   pinned in `.config/dotnet-tools.json`, gate rule V3004, baseline `.openvulscan/baseline.tsv`.
   Contributors run `dotnet tool restore && dotnet ovs hook install` once after cloning.
+- **Vulnerable dependencies.** `analyze` reads NuGet audit results (NU1901–NU1904) from each
+  project's `project.assets.json` and lists the vulnerable packages that reach the output in a
+  separate section: `Vulnerable dependencies` in `--pretty` (with `, N vulnerable dependencies` in
+  the summary), `[VULNERABLE]`/`[AUDIT]` lines in `--format text`, `dependencyVulnerabilities` and
+  `dependencyAuditGaps` in JSON, results with NuGet's code as `ruleId` in SARIF. A package kept out of
+  the output with `ExcludeAssets` (only `_._` placeholders) is not listed. Vulnerabilities never
+  change the exit code.
+- **`dependencyAudit`** in `.openvulscan.json` and `analyze --dependency-audit`: `off`, `report`
+  (default) or `required`. An incomplete check (NU1900, NU1905, `NuGetAudit=false`,
+  `NuGetAuditMode=direct` — the default before net10.0, which skips transitive packages — a restore
+  without audit, a `packages.config` project, an unreadable assets file) is a line of the section in
+  `report` and analysis failure **V055** in `required` (`analyze` exits 1, the gate exits 2 without a
+  retry, `baseline create` refuses). The gate and the `baseline` commands print no section and audit
+  only in `required`. In SARIF each vulnerable package carries a `partialFingerprints` entry, so code
+  scanning keeps packages of one project apart.
 
 ### Fixed
 
@@ -25,7 +40,8 @@ All notable changes to this project are documented in this file. The format is b
   `baseline create` refuse, and `ovs gate` exit 2 in any repository with such a package. A failure
   that names a workspace project and whose replayed text is exactly the message of a Warning entry
   in that project's restore log is now a warning; restore errors (for example NU1101), a missing
-  SDK and failures that only contain or end with a warning's text are still V051/V052.
+  SDK and failures that only contain or end with a warning's text are still V051/V052. Vulnerable
+  packages that ship and incomplete audits now appear in the new vulnerable-dependency section.
 
 ## [0.1.0-preview.2] - 2026-12-10
 

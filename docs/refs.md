@@ -16,3 +16,12 @@ External sources consulted for decisions and dependency changes.
   keys created earlier expired on 2026-11-01; Trusted Publishing is the recommended path. Reason
   the release workflow does not store a long-lived key.
   <https://devblogs.microsoft.com/dotnet/strengthening-nuget-supply-chain-security-reducing-api-key-lifetime/>
+- **NuGet audit** (2026-12-10) — NU1900–NU1905 meaning; `NuGetAuditMode` is `direct` by default
+  before net10.0 (transitive packages are not audited); without `<auditSources>` NuGet uses the
+  package sources and suppresses NU1905. Basis of the `dependencyAudit` gaps (ovs-aqr).
+  <https://learn.microsoft.com/nuget/concepts/auditing-packages>,
+  <https://learn.microsoft.com/nuget/reference/errors-and-warnings/nu1905>,
+  <https://learn.microsoft.com/dotnet/core/compatibility/sdk/10.0/nugetaudit-transitive-packages>
+- **GitHub code scanning SARIF** (2026-12-10) — results without distinct `partialFingerprints` at the
+  same location may be merged into one alert; dependency results carry `ovsDependency/v1`.
+  <https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support>

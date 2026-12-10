@@ -145,12 +145,13 @@ internal static class AnalysisRunner
 
         var vulnerabilities = new List<DependencyVulnerability>();
         var gaps = new List<DependencyAuditGap>();
-        var assetsFiles = new HashSet<string>(RepoPaths.PathComparer);
+        var seen = new HashSet<string>(RepoPaths.PathComparer);
         foreach (var project in projects)
         {
-            if (project.AssetsFilePath is { } assets && assetsFiles.Add(assets))
+            // Target frameworks of one project share its assets file; a project without one is checked for packages.config.
+            if (seen.Add(project.AssetsFilePath ?? project.FilePath))
             {
-                var report = DependencyAuditReader.Read(project.FilePath, assets);
+                var report = DependencyAuditReader.ReadProject(project.FilePath, project.AssetsFilePath);
                 vulnerabilities.AddRange(report.Vulnerabilities);
                 gaps.AddRange(report.Gaps);
             }

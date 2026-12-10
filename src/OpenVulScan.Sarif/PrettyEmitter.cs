@@ -72,7 +72,9 @@ public static class PrettyEmitter
             lines.Add(string.Empty);
         }
 
-        lines.Add(Summary(findings, fails.Count, report.Vulnerabilities.Count));
+        // A package with several advisories is one vulnerable dependency (per project, as the section lists them).
+        var vulnerablePackages = report.Vulnerabilities.Select(v => (v.ProjectPath, v.PackageId, v.Version)).Distinct().Count();
+        lines.Add(Summary(findings, fails.Count, vulnerablePackages));
 
         using var writer = new StreamWriter(outputStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), leaveOpen: true);
         foreach (var line in lines)

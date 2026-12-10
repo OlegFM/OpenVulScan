@@ -7,11 +7,33 @@ namespace OpenVulScan;
 /// reach the output, and the reasons the check is incomplete (NU1900, NU1905, audit disabled, unreadable file). A package
 /// reaches the output when, in a target graph the entry names (every graph when it names none), its <c>runtime</c>,
 /// <c>native</c> or <c>runtimeTargets</c> group has an asset other than the <c>_._</c> placeholder that
-/// <c>ExcludeAssets</c> leaves. The data is the last restore's.
+/// <c>ExcludeAssets</c> leaves. The data is the last restore's. A check that did not cover every package (audit off,
+/// <c>NuGetAuditMode=direct</c>, no audit at all, <c>packages.config</c>) is a gap, never a clean result.
 /// </summary>
 public static class DependencyAuditReader
 {
     private static readonly string[] s_shippedGroups = ["runtime", "native", "runtimeTargets"];
+
+    /// <summary>
+    /// <see cref="Read"/> for a project with an assets file; without one, a gap when the project lists packages in
+    /// <c>packages.config</c> (its audit results never reach OpenVulScan), otherwise nothing to check.
+    /// </summary>
+    public static DependencyAuditReport ReadProject(string projectPath, string? assetsFile)
+    {
+        ArgumentNullException.ThrowIfNull(projectPath);
+        if (assetsFile is not null)
+        {
+            return Read(projectPath, assetsFile);
+        }
+
+        var directory = Path.GetDirectoryName(projectPath) ?? ".";
+        var named = $"packages.{Path.GetFileNameWithoutExtension(projectPath)}.config";
+        return File.Exists(Path.Combine(directory, "packages.config")) || File.Exists(Path.Combine(directory, named))
+            ? new DependencyAuditReport(
+                [],
+                [new DependencyAuditGap(projectPath, "packages.config: NuGet audit results are not available to OpenVulScan (migrate to PackageReference)")])
+            : DependencyAuditReport.Empty;
+    }
 
     public static DependencyAuditReport Read(string projectPath, string assetsFile)
     {
@@ -22,7 +44,7 @@ public static class DependencyAuditReader
         {
             using var stream = File.OpenRead(assetsFile);
             using var document = JsonDocument.Parse(stream);
-            return Read(projectPath, document.RootElement);
+            return Read(projectPath, assetsFile, document.RootElement);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -30,18 +52,19 @@ public static class DependencyAuditReader
         }
     }
 
-    private static DependencyAuditReport Read(string projectPath, JsonElement root)
+    private static DependencyAuditReport Read(string projectPath, string assetsFile, JsonElement root)
     {
         var vulnerabilities = new List<DependencyVulnerability>();
         var gaps = new List<DependencyAuditGap>();
         if (root.ValueKind != JsonValueKind.Object)
         {
+            gaps.Add(new DependencyAuditGap(projectPath, $"could not read {assetsFile}: the root is not a JSON object"));
             return new DependencyAuditReport(vulnerabilities, gaps);
         }
 
-        if (IsAuditDisabled(root))
+        if (AuditCoverageGap(root) is { } coverage)
         {
-            gaps.Add(new DependencyAuditGap(projectPath, "NuGet audit is disabled for this project (NuGetAudit=false)"));
+            gaps.Add(new DependencyAuditGap(projectPath, coverage));
         }
 
         var targets = root.TryGetProperty("targets", out var t) && t.ValueKind == JsonValueKind.Object ? t : default;
@@ -85,12 +108,29 @@ public static class DependencyAuditReader
         _ => null,
     };
 
-    private static bool IsAuditDisabled(JsonElement root) =>
-        root.TryGetProperty("project", out var project) && project.ValueKind == JsonValueKind.Object
-        && project.TryGetProperty("restore", out var restore) && restore.ValueKind == JsonValueKind.Object
-        && restore.TryGetProperty("restoreAuditProperties", out var audit) && audit.ValueKind == JsonValueKind.Object
-        && Text(audit, "enableAudit") is { } enabled
-        && string.Equals(enabled, "false", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Why the restore's audit did not cover every package, from <c>restoreAuditProperties</c>: absent (a NuGet without
+    /// audit), audit disabled, or a mode other than <c>all</c> (<c>direct</c>, the default before .NET 10, skips
+    /// transitive packages). Null when every package was audited.
+    /// </summary>
+    private static string? AuditCoverageGap(JsonElement root)
+    {
+        if (!(root.TryGetProperty("project", out var project) && project.ValueKind == JsonValueKind.Object
+            && project.TryGetProperty("restore", out var restore) && restore.ValueKind == JsonValueKind.Object
+            && restore.TryGetProperty("restoreAuditProperties", out var audit) && audit.ValueKind == JsonValueKind.Object))
+        {
+            return "the restore did not run NuGet audit (no restoreAuditProperties in project.assets.json)";
+        }
+
+        if (string.Equals(Text(audit, "enableAudit"), "false", StringComparison.OrdinalIgnoreCase))
+        {
+            return "NuGet audit is disabled for this project (NuGetAudit=false)";
+        }
+
+        return string.Equals(Text(audit, "auditMode"), "all", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : "transitive packages are not audited (NuGetAuditMode=direct); set NuGetAuditMode=all and restore again";
+    }
 
     private static List<string> Graphs(JsonElement entry) =>
         entry.TryGetProperty("targetGraphs", out var graphs) && graphs.ValueKind == JsonValueKind.Array

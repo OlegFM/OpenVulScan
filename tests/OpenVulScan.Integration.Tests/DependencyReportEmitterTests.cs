@@ -65,6 +65,33 @@ public sealed class DependencyReportEmitterTests
     }
 
     [Fact]
+    public async Task PrettySummaryCountsPackagesNotAdvisories()
+    {
+        var second = s_report.Vulnerabilities[0] with { Code = "NU1902", Severity = "moderate", Advisory = new Uri("https://github.com/advisories/GHSA-bbbb") };
+        using var stream = new MemoryStream();
+        await PrettyEmitter.WriteAsync(
+            [], [], stream, s_base, color: false, new DependencyAuditReport([s_report.Vulnerabilities[0], second], []), CancellationToken.None);
+
+        Assert.EndsWith("No findings, 0 analysis failures, 1 vulnerable dependency" + s_nl, Encoding.UTF8.GetString(stream.ToArray()), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SarifFingerprintsTellPackagesInOneProjectApart()
+    {
+        var other = s_report.Vulnerabilities[0] with { PackageId = "Other", Advisory = new Uri("https://github.com/advisories/GHSA-cccc") };
+        using var stream = new MemoryStream();
+        new SarifWriter("OpenVulScan", "1.0.0").Write([], [], [], stream, new DependencyAuditReport([s_report.Vulnerabilities[0], other], s_report.Gaps));
+
+        using var document = JsonDocument.Parse(stream.ToArray());
+        var fingerprints = document.RootElement.GetProperty("runs")[0].GetProperty("results").EnumerateArray()
+            .Select(r => r.GetProperty("partialFingerprints").GetProperty("ovsDependency/v1").GetString())
+            .ToList();
+        Assert.Equal(
+            ["PKCS|9.0.0|https://github.com/advisories/GHSA-aaaa", "OTHER|9.0.0|https://github.com/advisories/GHSA-cccc", "AUDIT|" + Disabled],
+            fingerprints);
+    }
+
+    [Fact]
     public async Task JsonHasBothArrays()
     {
         using var stream = new MemoryStream();

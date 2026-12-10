@@ -93,9 +93,63 @@ public sealed class DependencyAuditReaderTests : IDisposable
     [Fact]
     public void DisabledAuditIsAGap()
     {
-        WriteAssets(new JsonObject(), enableAudit: "false");
+        WriteAssetsWithAudit(new JsonObject(), Audit("false", "all"));
 
         Assert.Contains("NuGetAudit", Assert.Single(DependencyAuditReader.Read(ProjectPath, AssetsPath).Gaps).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("direct")]
+    [InlineData(null)]
+    public void TransitivePackagesNotAuditedIsAGap(string? mode)
+    {
+        WriteAssetsWithAudit(Targets(("net8.0", "Pkcs/9.0.0", Shipped)), Audit("true", mode));
+
+        var gap = Assert.Single(DependencyAuditReader.Read(ProjectPath, AssetsPath).Gaps);
+        Assert.Equal(
+            "transitive packages are not audited (NuGetAuditMode=direct); set NuGetAuditMode=all and restore again",
+            gap.Message);
+    }
+
+    [Fact]
+    public void RestoreWithoutAuditIsAGap()
+    {
+        WriteAssetsWithAudit(new JsonObject(), audit: null);
+
+        var gap = Assert.Single(DependencyAuditReader.Read(ProjectPath, AssetsPath).Gaps);
+        Assert.Equal("the restore did not run NuGet audit (no restoreAuditProperties in project.assets.json)", gap.Message);
+    }
+
+    [Fact]
+    public void AssetsFileThatIsNotAnObjectIsAGap()
+    {
+        File.WriteAllText(AssetsPath, "[]");
+
+        var gap = Assert.Single(DependencyAuditReader.Read(ProjectPath, AssetsPath).Gaps);
+        Assert.Equal($"could not read {AssetsPath}: the root is not a JSON object", gap.Message);
+    }
+
+    [Theory]
+    [InlineData("packages.config")]
+    [InlineData("packages.App.config")]
+    public void PackagesConfigProjectIsAGap(string fileName)
+    {
+        var project = Path.Combine(_root, "App.csproj");
+        File.WriteAllText(Path.Combine(_root, fileName), "<packages />");
+
+        var gap = Assert.Single(DependencyAuditReader.ReadProject(project, assetsFile: null).Gaps);
+        Assert.Equal(
+            new DependencyAuditGap(project, "packages.config: NuGet audit results are not available to OpenVulScan (migrate to PackageReference)"),
+            gap);
+    }
+
+    [Fact]
+    public void ProjectWithoutPackagesHasNothing()
+    {
+        var report = DependencyAuditReader.ReadProject(Path.Combine(_root, "App.csproj"), assetsFile: null);
+
+        Assert.Empty(report.Vulnerabilities);
+        Assert.Empty(report.Gaps);
     }
 
     [Fact]
@@ -168,21 +222,32 @@ public sealed class DependencyAuditReaderTests : IDisposable
         return entry;
     }
 
-    private void WriteAssets(JsonObject targets, params JsonObject[] logs) => WriteAssets(targets, "true", logs);
-
-    private void WriteAssets(JsonObject targets, string enableAudit, params JsonObject[] logs)
+    private static JsonObject Audit(string enableAudit, string? auditMode)
     {
+        var audit = new JsonObject { ["enableAudit"] = enableAudit, ["auditLevel"] = "low" };
+        if (auditMode is not null)
+        {
+            audit["auditMode"] = auditMode;
+        }
+
+        return audit;
+    }
+
+    private void WriteAssets(JsonObject targets, params JsonObject[] logs) => WriteAssetsWithAudit(targets, Audit("true", "all"), logs);
+
+    private void WriteAssetsWithAudit(JsonObject targets, JsonObject? audit, params JsonObject[] logs)
+    {
+        var restore = new JsonObject();
+        if (audit is not null)
+        {
+            restore["restoreAuditProperties"] = audit;
+        }
+
         var document = new JsonObject
         {
             ["version"] = 3,
             ["targets"] = targets,
-            ["project"] = new JsonObject
-            {
-                ["restore"] = new JsonObject
-                {
-                    ["restoreAuditProperties"] = new JsonObject { ["enableAudit"] = enableAudit },
-                },
-            },
+            ["project"] = new JsonObject { ["restore"] = restore },
             ["logs"] = new JsonArray(logs),
         };
         File.WriteAllText(AssetsPath, document.ToJsonString());

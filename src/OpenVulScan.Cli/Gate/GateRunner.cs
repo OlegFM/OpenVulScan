@@ -556,6 +556,16 @@ internal static class GateRunner
                 return (null, DidNotRun(report, "project(s) are not restored", "run 'dotnet restore --force'", failures));
             }
 
+            if (failures.All(f => f.StartsWith("V055:", StringComparison.Ordinal)))
+            {
+                // Deterministic: the same restore log gives the same gap, so a retry only spends the time limit.
+                return (null, DidNotRun(
+                    report,
+                    "the dependency vulnerability check is incomplete (dependencyAudit: required)",
+                    "make NuGet audit complete (audit source reachable, NuGetAudit not false, NuGetAuditMode=all) and run 'dotnet restore --force', or change dependencyAudit in .openvulscan.json",
+                    failures));
+            }
+
             messages.AddRange(failures);
         }
 

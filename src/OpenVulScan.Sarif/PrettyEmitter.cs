@@ -150,7 +150,7 @@ public static class PrettyEmitter
     }
 
     private static bool NeedsEscape(char c) =>
-        (char.IsControl(c) && c != '\t') || c is >= '‪' and <= '‮' or >= '⁦' and <= '⁩';
+        (char.IsControl(c) && c != '\t') || BidiText.IsControl(c);
 
     private static List<string> GroupLines(string header, bool located, List<Finding> group, bool color)
     {

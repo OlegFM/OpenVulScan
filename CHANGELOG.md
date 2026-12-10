@@ -17,7 +17,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - JSON outputs (`analyze --format sarif|json`, `rules list --format json`, `gate --format json`) keep
   non-ASCII text (Cyrillic paths and messages) and `'`, `<`, `>`, `&` as they are instead of
-  `\uXXXX`.
+  `\uXXXX`; only the invisible bidi override and isolate controls (Trojan Source) are still written
+  as `\uXXXX`.
 - SARIF is written indented.
 
 ## [0.1.0-preview.1] - 2026-12-10

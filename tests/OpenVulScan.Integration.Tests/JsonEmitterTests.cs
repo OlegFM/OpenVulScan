@@ -34,6 +34,21 @@ public class JsonEmitterTests
     }
 
     [Fact]
+    public async Task WriteAsyncEscapesBidiControls()
+    {
+        var diagnostic = Diagnostic.Create(
+            new DiagnosticDescriptor("V3001", "Title", "a" + (char)0x202E + "b", "Category", DiagnosticSeverity.Warning, true),
+            Location.None);
+
+        using var stream = new MemoryStream();
+        await JsonEmitter.WriteAsync([diagnostic], [], [], stream, CancellationToken.None);
+        var json = System.Text.Encoding.UTF8.GetString(stream.ToArray());
+
+        Assert.DoesNotContain(((char)0x202E).ToString(), json, StringComparison.Ordinal);
+        Assert.Contains("a\\u202Eb", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task WriteAsyncWithNoDiagnosticsAndNoFailsReturnsEmptyCollections()
     {
         using var stream = new MemoryStream();

@@ -146,6 +146,16 @@ public class SarifWriterTests
     }
 
     [Fact]
+    public void WriteEscapesBidiControls()
+    {
+        var json = WriteOne("a" + (char)0x202E + "b" + (char)0x2066 + "c", "src/Foo.cs");
+
+        Assert.DoesNotContain(((char)0x202E).ToString(), json, StringComparison.Ordinal);
+        Assert.DoesNotContain(((char)0x2066).ToString(), json, StringComparison.Ordinal);
+        Assert.Contains("a\\u202Eb\\u2066c", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void WriteIsIndented()
     {
         var json = WriteOne("Message", "src/Foo.cs");

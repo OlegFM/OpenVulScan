@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -62,7 +63,8 @@ internal sealed class RulesListCommandHandler
             Capabilities = r.Capabilities.ToString(),
         }).ToList();
 
-        await JsonSerializer.SerializeAsync(outputStream, data, s_jsonOptions).ConfigureAwait(false);
+        var json = BidiText.EscapeInJson(JsonSerializer.Serialize(data, s_jsonOptions));
+        await outputStream.WriteAsync(Encoding.UTF8.GetBytes(json)).ConfigureAwait(false);
     }
 
     private static async Task WriteTextAsync(IReadOnlyList<RuleDescriptor> rules, Stream outputStream)

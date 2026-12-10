@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -67,7 +68,8 @@ internal static class GateJsonWriter
             }).ToList(),
         };
 
-        await JsonSerializer.SerializeAsync(stream, output, s_options, ct).ConfigureAwait(false);
+        var json = BidiText.EscapeInJson(JsonSerializer.Serialize(output, s_options));
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(json), ct).ConfigureAwait(false);
     }
 
     private static object Violation(PolicyViolation v) => new

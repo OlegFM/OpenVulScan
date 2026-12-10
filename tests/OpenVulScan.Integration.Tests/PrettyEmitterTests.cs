@@ -195,11 +195,11 @@ public sealed class PrettyEmitterTests
     public async Task ControlAndBidiCharactersAreShownEscaped()
     {
         var output = await WriteAsync(
-            [At("src/\u001b]0;title\u0007A.cs", 1, 1, "V3001", DiagnosticSeverity.Warning, "a\u001b[2Jb‮c\td")],
-            [new AnalysisFail("V052", "x\u009by⁦z", "p\u0007.csproj", null)],
+            [At("src/\u001b]0;title\u0007A.cs", 1, 1, "V3001", DiagnosticSeverity.Warning, "a\u001b[2Jb\u202Ec\td")],
+            [new AnalysisFail("V052", "x\u009by\u2066z", "p\u0007.csproj", null)],
             color: false);
 
-        foreach (var c in new[] { '\u001b', '\u0007', '\u009b', '‮', '⁦' })
+        foreach (var c in new[] { '\u001b', '\u0007', '\u009b', '\u202E', '\u2066' })
         {
             Assert.DoesNotContain(c.ToString(), output, StringComparison.Ordinal);
         }

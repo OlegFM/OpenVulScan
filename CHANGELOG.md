@@ -10,6 +10,14 @@ All notable changes to this project are documented in this file. The format is b
 - The OpenVulScan repository gates its own commits with the published tool: `ovs` 0.1.0-preview.2
   pinned in `.config/dotnet-tools.json`, gate rule V3004, baseline `.openvulscan/baseline.tsv`.
   Contributors run `dotnet tool restore && dotnet ovs hook install` once after cloning.
+- Claude Code plugin `openvulscan` (`integrations/claude-code/openvulscan`, marketplace
+  `.claude-plugin/marketplace.json`, Claude Code 2.1.295+): `PreToolUse` hooks run
+  `dotnet ovs guard claude-code` for `Bash`, `PowerShell`, `Edit`, `Write`, `MultiEdit` and
+  `NotebookEdit` in repositories with `.openvulscan.json` and fail closed when the tool cannot run;
+  the `/openvulscan:fix <class | codes | all>` skill fixes existing findings family by family,
+  prunes the baseline and commits through the gate. This repository enables it in
+  `.claude/settings.json`; each developer runs
+  `claude plugin install openvulscan@openvulscan --scope project` once.
 
 ### Fixed
 

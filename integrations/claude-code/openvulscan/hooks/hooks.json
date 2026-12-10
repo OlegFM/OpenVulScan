@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$CLAUDE_PROJECT_DIR/.openvulscan.json\" ] || exit 0; cd \"$CLAUDE_PROJECT_DIR\" && DOTNET_NOLOGO=1 dotnet ovs guard claude-code || { echo \"OpenVulScan guard could not run (is the ovs tool restored?). Stop and ask the human to run 'dotnet tool restore' in a terminal; do not work around the guard.\" >&2; exit 2; }",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$CLAUDE_PROJECT_DIR/.openvulscan.json\" ] || exit 0; cd \"$CLAUDE_PROJECT_DIR\" && DOTNET_NOLOGO=1 dotnet ovs guard claude-code || { echo \"OpenVulScan guard could not run (is the ovs tool restored?). Stop and ask the human to run 'dotnet tool restore' in a terminal; do not work around the guard.\" >&2; exit 2; }",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

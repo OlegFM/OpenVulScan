@@ -10,6 +10,10 @@ All notable changes to this project are documented in this file. The format is b
 - The OpenVulScan repository gates its own commits with the published tool: `ovs` 0.1.0-preview.2
   pinned in `.config/dotnet-tools.json`, gate rule V3004, baseline `.openvulscan/baseline.tsv`.
   Contributors run `dotnet tool restore && dotnet ovs hook install` once after cloning.
+- CI job `gate` (`.github/workflows/build.yml`, Ubuntu / Windows / macOS): the pinned
+  `dotnet ovs gate --worktree` fails the build on new findings, compile errors or an analysis that did
+  not run; on Ubuntu `--policy-range` lists the policy changes of the pushed range (`before..after`)
+  or of the PR (merge-base..head) in the job summary for review without failing the job.
 - **Vulnerable dependencies.** `analyze` reads NuGet audit results (NU1901–NU1904) from each
   project's `project.assets.json` and lists the vulnerable packages that reach the output in a
   separate section: `Vulnerable dependencies` in `--pretty` (with `, N vulnerable dependencies` in

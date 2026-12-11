@@ -95,3 +95,75 @@ jobs:
 
       - name: Pack, install and run the ovs tool
         run: sh eng/smoke-tool.sh
+
+  # Backstop for the local pre-commit hook (ADR-005): the pinned published ovs analyzes the
+  # checked-out commit against the committed baseline on every OS. Policy changes of the pushed
+  # range are listed in the job summary for review (ubuntu only); they never fail the job.
+  gate:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Packages.props', '**/global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Restore the pinned ovs tool
+        run: dotnet tool restore
+
+      - name: Restore dependencies
+        run: dotnet restore
+
+      - name: Commit gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          range=""
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              range="$(git merge-base "$PR_BASE" "$PR_HEAD")..$PR_HEAD"
+            elif [ "$EVENT_NAME" = "push" ]; then
+              if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+                range="$PUSH_BEFORE..$PUSH_AFTER"
+              else
+                echo "Policy range unavailable (new branch or force push)." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          fi
+          code=0
+          if [ -n "$range" ]; then
+            dotnet ovs gate --worktree --policy-range "$range" 2> gate.txt || code=$?
+          else
+            dotnet ovs gate --worktree 2> gate.txt || code=$?
+          fi
+          cat gate.txt >&2
+          { echo "### OpenVulScan gate ($RUNNER_OS, exit $code)"; echo '````'; cat gate.txt; echo '````'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $code

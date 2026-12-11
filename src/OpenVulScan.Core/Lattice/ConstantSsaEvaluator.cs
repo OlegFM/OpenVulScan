@@ -90,6 +90,11 @@ public static class ConstantSsaEvaluator
         ImmutableDictionary<SsaId, ConstantLatticeValue> state,
         SsaIndex ssa)
     {
+        if (!IsFoldable(binary.OperatorMethod, binary.IsChecked, binary.Type, binary.LeftOperand.Type, binary.RightOperand.Type))
+        {
+            return ConstantLatticeValue.Bottom;
+        }
+
         var left = Evaluate(binary.LeftOperand, state, ssa);
         var right = Evaluate(binary.RightOperand, state, ssa);
 
@@ -109,8 +114,8 @@ public static class ConstantSsaEvaluator
                 BinaryOperatorKind.Subtract => ConstantLatticeValue.Const(Arithmetic.Subtract(l, r)),
                 BinaryOperatorKind.Multiply => ConstantLatticeValue.Const(Arithmetic.Multiply(l, r)),
                 BinaryOperatorKind.Divide => ConstantLatticeValue.Const(Arithmetic.Divide(l, r)),
-                BinaryOperatorKind.Equals => ConstantLatticeValue.Const(Equals(l, r)),
-                BinaryOperatorKind.NotEquals => ConstantLatticeValue.Const(!Equals(l, r)),
+                BinaryOperatorKind.Equals => ConstantLatticeValue.Const(ValueEquals(l, r)),
+                BinaryOperatorKind.NotEquals => ConstantLatticeValue.Const(!ValueEquals(l, r)),
                 BinaryOperatorKind.GreaterThan => ConstantLatticeValue.Const(Arithmetic.GreaterThan(l, r)),
                 BinaryOperatorKind.GreaterThanOrEqual => ConstantLatticeValue.Const(Arithmetic.GreaterThanOrEqual(l, r)),
                 BinaryOperatorKind.LessThan => ConstantLatticeValue.Const(Arithmetic.LessThan(l, r)),
@@ -127,6 +132,11 @@ public static class ConstantSsaEvaluator
         {
             return ConstantLatticeValue.Bottom;
         }
+        catch (OverflowException)
+        {
+            // decimal arithmetic and int.MinValue / -1 throw at run time as well.
+            return ConstantLatticeValue.Bottom;
+        }
         catch (InvalidCastException)
         {
             return ConstantLatticeValue.Bottom;
@@ -134,16 +144,44 @@ public static class ConstantSsaEvaluator
         catch (NotSupportedException)
         {
             // Arithmetic/bitwise helpers throw NotSupportedException for unsupported
-            // type combinations (e.g. short | int, byte + char). Treat as unknown.
+            // type combinations (e.g. enum + byte, mixed types). Treat as unknown.
             return ConstantLatticeValue.Bottom;
         }
     }
+
+    /// <summary>
+    /// The fold follows C# only for predefined operators in an unchecked context on fixed-size types:
+    /// a user-defined operator says nothing about its operands, checked arithmetic throws where the fold
+    /// wraps, and nint/nuint are 64-bit on 64-bit hosts.
+    /// </summary>
+    private static bool IsFoldable(IMethodSymbol? operatorMethod, bool isChecked, params ITypeSymbol?[] types)
+        => operatorMethod is null or { ContainingType.SpecialType: not SpecialType.None }
+            && !isChecked
+            && !types.Any(ConstantConversion.IsNativeInteger);
+
+    /// <summary>
+    /// C# equality of two folded constants of the same type: floating-point values compare with
+    /// <c>==</c> (NaN is not equal to itself, unlike <see cref="object.Equals(object)"/>); values of different
+    /// types were not converted as C# converts them, so the result is unknown.
+    /// </summary>
+    private static bool ValueEquals(object left, object right) => (left, right) switch
+    {
+        (double l, double r) => l == r,
+        (float l, float r) => l == r,
+        _ when left.GetType() == right.GetType() => left.Equals(right),
+        _ => throw new NotSupportedException(),
+    };
 
     private static ConstantLatticeValue EvaluateUnary(
         IUnaryOperation unary,
         ImmutableDictionary<SsaId, ConstantLatticeValue> state,
         SsaIndex ssa)
     {
+        if (!IsFoldable(unary.OperatorMethod, unary.IsChecked, unary.Type, unary.Operand.Type))
+        {
+            return ConstantLatticeValue.Bottom;
+        }
+
         var operand = Evaluate(unary.Operand, state, ssa);
 
         if (operand.Kind != LatticeElementKind.Const)
@@ -232,8 +270,8 @@ public static class ConstantSsaEvaluator
             ulong l when right is ulong r => l + r,
             decimal d when right is decimal r => d + r,
             string s when right is string r => s + r,
-            string s => s + right.ToString(),
-            _ => right.ToString() + left.ToString(),
+            // Non-string operands of string + are boxed, which ConstantConversion does not fold.
+            _ => throw new NotSupportedException(),
         };
 
         public static object Subtract(object left, object right) => left switch

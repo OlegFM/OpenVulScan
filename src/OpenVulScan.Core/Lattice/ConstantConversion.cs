@@ -19,6 +19,12 @@ internal static class ConstantConversion
     /// </summary>
     public static ConstantLatticeValue Apply(IConversionOperation conversion, ConstantLatticeValue operand)
     {
+        // nint/nuint are 64-bit on 64-bit hosts; their constants are not folded at all.
+        if (IsNativeInteger(conversion.Type))
+        {
+            return ConstantLatticeValue.Top;
+        }
+
         if (conversion.ConstantValue is { HasValue: true, Value: { } folded })
         {
             return ConstantLatticeValue.Const(folded);
@@ -34,10 +40,22 @@ internal static class ConstantConversion
             return operand;
         }
 
+        // `long? x = 5`: an implicit nullable conversion converts the value to the underlying type.
         var common = conversion.Conversion;
-        return common.IsNumeric && common.IsImplicit && TryConvertNumeric(operand.Value!, conversion.Type, out var converted)
+        var target = common.IsNullable && UnderlyingOfNullable(conversion.Type) is { } underlying
+            ? underlying
+            : conversion.Type;
+        return common.IsImplicit && (common.IsNumeric || common.IsNullable)
+            && TryConvertNumeric(operand.Value!, target, out var converted)
             ? ConstantLatticeValue.Const(converted)
             : ConstantLatticeValue.Top;
+    }
+
+    /// <summary>True for <c>nint</c>, <c>nuint</c> and their nullable forms.</summary>
+    public static bool IsNativeInteger(ITypeSymbol? type)
+    {
+        type = UnderlyingOfNullable(type) ?? type;
+        return type?.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr;
     }
 
     /// <summary>
@@ -54,14 +72,24 @@ internal static class ConstantConversion
 
         return common.IsNullable
             && common.IsImplicit
-            && conversion.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
-            && SymbolEqualityComparer.Default.Equals(nullable.TypeArguments[0], conversion.Operand.Type);
+            && SymbolEqualityComparer.Default.Equals(UnderlyingOfNullable(conversion.Type), conversion.Operand.Type);
     }
 
-    private static bool TryConvertNumeric(object value, ITypeSymbol? target, out object converted)
+    /// <summary>
+    /// Converts a numeric or char constant to the numeric type <paramref name="target"/> (checked: a value
+    /// out of range fails). False for other values and types.
+    /// </summary>
+    public static bool TryConvertNumeric(object value, ITypeSymbol? target, out object converted)
     {
+        converted = null!;
+        if (value is bool or string)
+        {
+            return false;
+        }
+
         var clrType = target?.SpecialType switch
         {
+            SpecialType.System_Char => typeof(char),
             SpecialType.System_SByte => typeof(sbyte),
             SpecialType.System_Byte => typeof(byte),
             SpecialType.System_Int16 => typeof(short),
@@ -76,7 +104,6 @@ internal static class ConstantConversion
             _ => null,
         };
 
-        converted = null!;
         if (clrType is null)
         {
             return false;
@@ -98,4 +125,9 @@ internal static class ConstantConversion
             return false;
         }
     }
+
+    private static ITypeSymbol? UnderlyingOfNullable(ITypeSymbol? type)
+        => type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+            ? nullable.TypeArguments[0]
+            : null;
 }

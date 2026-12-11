@@ -261,12 +261,58 @@ public static class SsaBuilder
                 Target: IFieldReferenceOperation { Instance: IInstanceReferenceOperation, Field: var field3 }
             }:
                 return new TrackedKey.InstanceField(field3);
+            // `out x`, `ref x`: the callee may write the variable (ovs-0td review). `out var x` is the
+            // declaration expression below the argument.
+            case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out, Value: var written }
+                when TrackedKeyOf(written) is { } argumentKey:
+                return argumentKey;
             // Flow captures are ordinary tracked defs: multi-def captures (both arms of ?? / ?:) need
             // distinct versions so phi placement can join them.
             case IFlowCaptureOperation capture:
                 return new TrackedKey.Capture(capture.Id);
             default:
                 return null;
+        }
+    }
+
+    /// <summary>The key of a tracked variable reference: a local, a parameter or a field of <c>this</c>.</summary>
+    private static TrackedKey? TrackedKeyOf(IOperation operation) => operation switch
+    {
+        ILocalReferenceOperation local => new TrackedKey.Symbol(local.Local),
+        IParameterReferenceOperation parameter => new TrackedKey.Symbol(parameter.Parameter),
+        IFieldReferenceOperation { Instance: IInstanceReferenceOperation } field => new TrackedKey.InstanceField(field.Field),
+        _ => null,
+    };
+
+    /// <summary>
+    /// <c>(x, _) = (5, 0)</c>: each tracked target is a definition registered on its reference, after the
+    /// value is read. Other targets (array elements, properties) are walked for their reads.
+    /// </summary>
+    private static void DefineDeconstructionTargets(
+        IOperation target,
+        Dictionary<TrackedKey, SsaId> current,
+        Func<TrackedKey, SsaId> newVersion,
+        ImmutableDictionary<IOperation, SsaId>.Builder definitions,
+        ImmutableDictionary<(IOperation, TrackedKey), SsaId>.Builder uses,
+        IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal)
+    {
+        switch (target)
+        {
+            case ITupleOperation tuple:
+                foreach (var element in tuple.Elements)
+                    DefineDeconstructionTargets(element, current, newVersion, definitions, uses, captureToLocal);
+                break;
+            case IDeclarationExpressionOperation declaration:
+                DefineDeconstructionTargets(declaration.Expression, current, newVersion, definitions, uses, captureToLocal);
+                break;
+            case IDiscardOperation:
+                break;
+            default:
+                if (TrackedKeyOf(target) is { } key)
+                    RegisterDef(target, key, current, newVersion, definitions);
+                else
+                    Walk(target, current, newVersion, definitions, uses, captureToLocal);
+                break;
         }
     }
 
@@ -302,6 +348,13 @@ public static class SsaBuilder
         // RHS kills happen before the def), then register the def. This matches
         // C# evaluation order: the right-hand side completes before the write.
         // IFlowCaptureOperation is handled here too (via TryGetDefinitionKey).
+        if (op is IDeconstructionAssignmentOperation deconstruction)
+        {
+            Walk(deconstruction.Value, current, newVersion, definitions, uses, captureToLocal);
+            DefineDeconstructionTargets(deconstruction.Target, current, newVersion, definitions, uses, captureToLocal);
+            return;
+        }
+
         var defKey = TryGetDefinitionKey(op, captureToLocal);
         if (defKey is not null)
         {

@@ -98,7 +98,8 @@ public sealed class ConstantSsaTransfer : ITransfer<ImmutableDictionary<SsaId, C
                 Lookup(pref, new TrackedKey.Symbol(pref.Parameter), state),
             IFieldReferenceOperation { Instance: IInstanceReferenceOperation } fref =>
                 Lookup(fref, new TrackedKey.InstanceField(fref.Field), state),
-            IConversionOperation conv => Evaluate(conv.Operand, state),
+            // Store the value in the variable's type, as ConstantSsaEvaluator reads it (ovs-0td).
+            IConversionOperation conv => ConstantConversion.Apply(conv, Evaluate(conv.Operand, state)),
             IParenthesizedOperation paren => Evaluate(paren.Operand, state),
             // The value of an assignment expression `(x = v)` is v; propagate it so
             // `int z = (x = 42)` and `(x = v) ?? …` bind the flowing constant.

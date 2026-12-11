@@ -29,10 +29,17 @@ public static class ConstantSsaEvaluator
             return ConstantLatticeValue.Bottom;
         }
 
-        operation = Unwrap(operation);
+        while (operation is IParenthesizedOperation paren)
+        {
+            operation = paren.Operand;
+        }
 
         switch (operation)
         {
+            // A constant keeps the type C# gives it: `long x = 5` holds 5L, `d / 2` divides by 2.0 (ovs-0td).
+            case IConversionOperation conversion:
+                return ConstantConversion.Apply(conversion, Evaluate(conversion.Operand, state, ssa));
+
             case ILiteralOperation literal when literal.ConstantValue.HasValue && literal.ConstantValue.Value is not null:
                 return ConstantLatticeValue.Const(literal.ConstantValue.Value);
 
@@ -171,24 +178,6 @@ public static class ConstantSsaEvaluator
             // types (e.g. ~short). Treat as unknown.
             return ConstantLatticeValue.Bottom;
         }
-    }
-
-    private static IOperation Unwrap(IOperation operation)
-    {
-        // Strip all conversions: ConstantSsaTransfer stores raw (unconverted) values,
-        // so we must not let a conversion wrapper reach the switch. Stripping all
-        // conversions (not just identity ones) keeps Evaluate consistent with Transfer.
-        while (operation is IConversionOperation conv)
-        {
-            operation = conv.Operand;
-        }
-
-        while (operation is IParenthesizedOperation paren)
-        {
-            operation = paren.Operand;
-        }
-
-        return operation;
     }
 
     private static object BitwiseOr(object left, object right) => left switch

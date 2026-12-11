@@ -40,6 +40,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **V3022 no longer states the opposite constant** (ovs-0td). Constant propagation applies C#
+  conversions instead of dropping them: `long x = 5; if (x == 5L)` is always true (was "always
+  false"), `double d = 1; if (d / 2 == 0)` is always false (was "always true": the division was
+  folded on integers), `char c = 'a'; if (c == 97)` is always true. Explicit, boxing and user-defined
+  conversions make the value unknown (`int i = (int)2.7` is no longer taken for 2.7). `_count++` on an
+  instance field is a new definition of the field, so an earlier `_count = 0` no longer decides
+  `_count == 1`. An equality edge (`if (x == 5)`) narrows a variable only when it is compared in its
+  own type (`c == 97` with a char `c` no longer stores the int 97 for `c`).
 - The commit gate and the Claude Code guard treat the repo-root `dotnet-tools.json` (the manifest
   `dotnet tool install` creates by default since .NET 10) like `.config/dotnet-tools.json`: the gate
   checks the `openvulscan.cli` pin in each manifest present (exit 2 on a mismatch), and both are

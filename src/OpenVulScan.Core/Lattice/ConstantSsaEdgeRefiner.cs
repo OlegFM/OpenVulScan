@@ -213,23 +213,35 @@ public sealed class ConstantSsaEdgeRefiner : IEdgeRefiner<ImmutableDictionary<Ss
     {
         operation = Unwrap(operation);
 
-        if (operation is ILiteralOperation { ConstantValue: { HasValue: true, Value: { } literal } })
+        switch (operation)
         {
-            value = literal;
-            return true;
-        }
+            case ILiteralOperation { ConstantValue: { HasValue: true, Value: { } literal } }:
+                value = literal;
+                return true;
 
-        value = null!;
-        return false;
+            // A converted literal is folded in the comparison's type: `x == 5` with a long x gives 5L.
+            case IConversionOperation { ConstantValue: { HasValue: true, Value: { } folded } }:
+                value = folded;
+                return true;
+
+            default:
+                value = null!;
+                return false;
+        }
     }
 
+    /// <summary>
+    /// Strips parentheses and the conversions that keep the value (identity, <c>T</c> to <c>T?</c>). A
+    /// variable under any other conversion is compared in another type (<c>c == 97</c> with a char c), so
+    /// the constant on the other side is not its value and no refinement applies (ovs-0td).
+    /// </summary>
     private static IOperation Unwrap(IOperation operation)
     {
         while (true)
         {
             switch (operation)
             {
-                case IConversionOperation conv:
+                case IConversionOperation conv when ConstantConversion.PreservesValue(conv):
                     operation = conv.Operand;
                     continue;
                 case IParenthesizedOperation paren:

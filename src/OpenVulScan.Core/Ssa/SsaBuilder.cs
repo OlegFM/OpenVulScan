@@ -255,6 +255,12 @@ public static class SsaBuilder
                 return new TrackedKey.Symbol(lref.Local);
             case IIncrementOrDecrementOperation { Target: IParameterReferenceOperation pref }:
                 return new TrackedKey.Symbol(pref.Parameter);
+            // `_count++` writes the field like `_count += 1` does (ovs-0td).
+            case IIncrementOrDecrementOperation
+            {
+                Target: IFieldReferenceOperation { Instance: IInstanceReferenceOperation, Field: var field3 }
+            }:
+                return new TrackedKey.InstanceField(field3);
             // Flow captures are ordinary tracked defs: multi-def captures (both arms of ?? / ?:) need
             // distinct versions so phi placement can join them.
             case IFlowCaptureOperation capture:
@@ -372,6 +378,7 @@ public static class SsaBuilder
                 // Skip: this fref is the assignment target, not a read.
                 if (fref.Parent is ISimpleAssignmentOperation { Target: var t1 } && ReferenceEquals(t1, fref)) break;
                 if (fref.Parent is ICompoundAssignmentOperation { Target: var t2 } && ReferenceEquals(t2, fref)) break;
+                if (fref.Parent is IIncrementOrDecrementOperation { Target: var t3 } && ReferenceEquals(t3, fref)) break;
                 var key = new TrackedKey.InstanceField(field);
                 if (current.TryGetValue(key, out var id))
                     uses[(op, key)] = id;

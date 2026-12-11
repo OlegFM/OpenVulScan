@@ -381,4 +381,50 @@ class C
             d.Id == "V3022" &&
             d.GetMessage(CultureInfo.InvariantCulture).Contains("always true", StringComparison.Ordinal));
     }
+
+    // ovs-0td: the folded constant must keep the operand types C# uses, otherwise the
+    // message states the opposite of what the program does.
+    [Theory]
+    [InlineData("long x = 5; if (x == 5L) { }", "true")]
+    [InlineData("double d = 1; if (d / 2 == 0) { }", "false")]
+    [InlineData("char c = 'a'; if (c == 97) { }", "true")]
+    [InlineData("int i = 5; long l = i; if (l == 5L) { }", "true")]
+    public void NumericConversionsKeepThePolarity(string body, string expected)
+    {
+        var messages = Messages("class C { void M() { " + body + " } }");
+
+        Assert.Equal(["Expression is always " + expected], messages);
+    }
+
+    [Theory]
+    // `(int)d` truncates: a raw 2.7 compared with 2 would claim "always false".
+    [InlineData("class C { void M() { double d = 2.7; int i = (int)d; if (i == 2) { } } }")]
+    // `_count++` writes the field: the 0 assigned before it is no longer its value.
+    [InlineData("class C { int _count; void M() { _count = 0; _count++; if (_count == 1) { } } }")]
+    // The edge `c == 97` compares in int: c itself is a char, not the int 97.
+    [InlineData("class C { void M(char c) { if (c == 97) { if (c == 'a') { } } } }")]
+    public void UnmodelledValuesAreNotReportedWithTheWrongPolarity(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
+    [Fact]
+    public void EqualityEdgeKeepsTheVariableType()
+    {
+        var messages = Messages("class C { void M(long x) { if (x == 5) { if (x == 5L) { } } } }");
+
+        Assert.Equal(["Expression is always true"], messages);
+    }
+
+    private static string[] Messages(string source)
+    {
+        var compilation = CreateTestCompilation(source);
+        var rule = new V3022AlwaysTrueFalse();
+        var dispatcher = new DataFlowRuleDispatcher<ImmutableDictionary<SsaId, ConstantLatticeValue>>(new[] { rule }, compilation);
+
+        return dispatcher.Run(CancellationToken.None)
+            .Where(d => d.Id == "V3022")
+            .Select(d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+    }
 }

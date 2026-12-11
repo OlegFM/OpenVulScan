@@ -1,0 +1,9 @@
+{
+  "name": "openvulscan",
+  "description": "Keeps Claude Code from bypassing the OpenVulScan commit gate (suppressions, baseline and config edits, --no-verify) and adds /openvulscan:fix for fixing existing findings on request.",
+  "version": "0.1.0",
+  "author": {
+    "name": "OpenVulScan contributors"
+  },
+  "license": "Apache-2.0"
+}

@@ -235,7 +235,49 @@ dotnet tool restore && dotnet ovs hook install
 обходящие гейт (`--no-verify`, правка хуков и конфига), и правки, которые меняют защищённые файлы или
 добавляют подавления. Всё, что он не может проверить (лимиты разбора, бюджет 2 с), отклоняется.
 Всегда завершается с кодом 0, отказ печатает как JSON. Это best effort: решают гейт коммита и CI.
-Плагин Claude Code (запланирован) подключает хук сам; ограничения описаны в ADR-005.
+Плагин Claude Code (ниже) подключает этот хук сам; ограничения описаны в ADR-005.
+
+### Плагин Claude Code
+
+Плагин `openvulscan` (`integrations/claude-code/openvulscan`, marketplace в
+`.claude-plugin/marketplace.json`) нужен Claude Code 2.1.295 или новее, а на Windows ещё и Git Bash:
+хук написан для bash. Подключите marketplace и плагин в закоммиченном `.claude/settings.json`
+репозитория:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "openvulscan": { "source": { "source": "github", "repo": "OlegFM/OpenVulScan" } }
+  },
+  "enabledPlugins": { "openvulscan@openvulscan": true }
+}
+```
+
+`enabledPlugins` сам плагин не скачивает, поэтому каждый разработчик один раз на клон выполняет:
+
+```bash
+claude plugin install openvulscan@openvulscan --scope project
+```
+
+Что делает плагин:
+
+- Перед каждым вызовом `Bash`, `PowerShell`, `Edit`, `Write`, `MultiEdit` и `NotebookEdit` запускает
+  `dotnet ovs guard claude-code`, если в репозитории есть `.openvulscan.json`. Guard отклоняет обход
+  хука (`--no-verify`, `-n`, `core.hooksPath`, удаление хука), правку конфига, baseline, закреплённой
+  версии и `global.json`, а также правки, которые добавляют подавления. Остальные вызовы проходят;
+  на каждый уходит около 0,4 с.
+- Добавляет skill `/openvulscan:fix <класс | коды | all>`: агент показывает найденные коды и число
+  находок, после подтверждения исправляет унаследованные находки по семействам правил, выполняет
+  `ovs baseline prune` и коммитит через гейт, по одному коммиту на семейство. Подавлять находки и
+  править baseline вручную skill запрещает. О ложном срабатывании агент сообщает с минимальным
+  примером.
+
+Если каждая команда отклоняется с сообщением «OpenVulScan guard could not run», значит инструмент не
+восстановлен: выполните `dotnet tool restore` в терминале. Пока он не восстановлен, guard
+блокирует всё, и это сделано намеренно.
+
+Guard не учитывает `exclude` из `.openvulscan.json`: правку файла с тестовыми данными, которая
+добавляет комментарий `// ovs:`, он тоже отклонит. Такие правки делает человек.
 
 Если вы используете менеджер хуков, подключите гейт одной из команд ниже. Перед `dotnet ovs gate`
 в каждой стоит проверка конфига: гейт пропускается, только если `.openvulscan.json` нет ни в

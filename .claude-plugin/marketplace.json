@@ -1,0 +1,14 @@
+{
+  "name": "openvulscan",
+  "description": "OpenVulScan integrations for Claude Code.",
+  "owner": {
+    "name": "OpenVulScan contributors"
+  },
+  "plugins": [
+    {
+      "name": "openvulscan",
+      "source": "./integrations/claude-code/openvulscan",
+      "description": "Claude Code guard for the OpenVulScan commit gate and the /openvulscan:fix skill."
+    }
+  ]
+}

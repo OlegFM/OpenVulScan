@@ -1,4 +1,15 @@
 {
+  "extraKnownMarketplaces": {
+    "openvulscan": {
+      "source": {
+        "source": "github",
+        "repo": "OlegFM/OpenVulScan"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "openvulscan@openvulscan": true
+  },
   "hooks": {
     "PreCompact": [
       {

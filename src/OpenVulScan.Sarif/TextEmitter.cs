@@ -9,6 +9,7 @@ public static class TextEmitter
         IReadOnlyList<Diagnostic> diagnostics,
         IReadOnlyList<AnalysisFail> fails,
         Stream outputStream,
+        DependencyAuditReport? dependencies = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(diagnostics);
@@ -58,6 +59,23 @@ public static class TextEmitter
                     $"[FAIL] {fail.Code}: {fail.Message}")
                     .ConfigureAwait(false);
             }
+        }
+
+        var report = dependencies ?? DependencyAuditReport.Empty;
+        foreach (var vulnerability in report.Vulnerabilities)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var version = vulnerability.Version.Length > 0 ? " " + vulnerability.Version : string.Empty;
+            var advisory = vulnerability.Advisory is null ? string.Empty : " " + vulnerability.Advisory.AbsoluteUri;
+            await writer.WriteLineAsync(
+                $"{vulnerability.ProjectPath}: [VULNERABLE] {vulnerability.PackageId}{version} ({vulnerability.Severity}){advisory}")
+                .ConfigureAwait(false);
+        }
+
+        foreach (var gap in report.Gaps)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await writer.WriteLineAsync($"{gap.ProjectPath}: [AUDIT] {gap.Message}").ConfigureAwait(false);
         }
 
         await writer.FlushAsync(cancellationToken).ConfigureAwait(false);

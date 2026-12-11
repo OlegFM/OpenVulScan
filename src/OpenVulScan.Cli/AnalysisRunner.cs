@@ -125,9 +125,46 @@ internal static class AnalysisRunner
 
         var filtered = ApplyFilters(afterSuppressions, request.Include, request.Exclude, globBase);
 
+        var dependencies = AuditDependencies(projects, request.DependencyAudit, allFails);
+
         // The scheduler runs once per project, so a rule that fails to start is reported per project.
         var distinctFails = allFails.Distinct().ToList();
-        return new AnalysisResult(filtered, distinctFails, registry, compilerErrors, analyzedFiles);
+        return new AnalysisResult(filtered, distinctFails, registry, compilerErrors, analyzedFiles) { Dependencies = dependencies };
+    }
+
+    /// <summary>
+    /// The NuGet audit results of each restore log once (target frameworks of one project share it). In required mode a
+    /// gap of the check is failure V055 instead of a line of the report.
+    /// </summary>
+    private static DependencyAuditReport AuditDependencies(IReadOnlyList<LoadedProject> projects, DependencyAuditMode mode, List<AnalysisFail> fails)
+    {
+        if (mode == DependencyAuditMode.Off)
+        {
+            return DependencyAuditReport.Empty;
+        }
+
+        var vulnerabilities = new List<DependencyVulnerability>();
+        var gaps = new List<DependencyAuditGap>();
+        var seen = new HashSet<string>(RepoPaths.PathComparer);
+        foreach (var project in projects)
+        {
+            // Target frameworks of one project share its assets file; a project without one is checked for packages.config.
+            if (seen.Add(project.AssetsFilePath ?? project.FilePath))
+            {
+                var report = DependencyAuditReader.ReadProject(project.FilePath, project.AssetsFilePath);
+                vulnerabilities.AddRange(report.Vulnerabilities);
+                gaps.AddRange(report.Gaps);
+            }
+        }
+
+        if (mode == DependencyAuditMode.Required)
+        {
+            fails.AddRange(gaps.Select(g => new AnalysisFail(
+                "V055", $"Dependency vulnerability check did not run for '{g.ProjectPath}': {g.Message}", g.ProjectPath)));
+            gaps.Clear();
+        }
+
+        return new DependencyAuditReport(vulnerabilities, gaps);
     }
 
     private static IReadOnlyList<Diagnostic> ApplyFilters(

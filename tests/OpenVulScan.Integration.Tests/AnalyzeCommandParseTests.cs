@@ -25,6 +25,26 @@ public sealed class AnalyzeCommandParseTests
     }
 
     [Theory]
+    [InlineData("off", DependencyAuditMode.Off)]
+    [InlineData("report", DependencyAuditMode.Report)]
+    [InlineData("required", DependencyAuditMode.Required)]
+    public void DependencyAuditParsesEachMode(string value, DependencyAuditMode expected)
+    {
+        var result = Parse($"analyze app.slnx --dependency-audit {value}");
+
+        Assert.Empty(result.Errors);
+        Assert.Equal(expected, AnalyzeCommand.DependencyAuditOf(result));
+    }
+
+    [Fact]
+    public void DependencyAuditDefaultsToReport() =>
+        Assert.Equal(DependencyAuditMode.Report, AnalyzeCommand.DependencyAuditOf(Parse("analyze app.slnx")));
+
+    [Fact]
+    public void UnknownDependencyAuditIsAnError() =>
+        Assert.NotEmpty(Parse("analyze app.slnx --dependency-audit strict").Errors);
+
+    [Theory]
     [InlineData(null, false, null, true)]
     [InlineData(null, false, "", true)]
     [InlineData("out.txt", false, null, false)]

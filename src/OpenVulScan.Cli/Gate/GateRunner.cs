@@ -203,6 +203,8 @@ internal static class GateRunner
             // Never null: a null overlay would keep the compile_commands.json ad-hoc fallback alive (silent partial analysis).
             Overlay = snapshot?.Overlay ?? s_noOverlay,
             UnsuppressibleLines = policy is null ? null : await UnsuppressibleLinesAsync(repo, policy, ct).ConfigureAwait(false),
+            // The gate prints no dependency section: only an incomplete check in required mode (V055) matters.
+            DependencyAudit = config.DependencyAudit == DependencyAuditMode.Required ? DependencyAuditMode.Required : DependencyAuditMode.Off,
         };
         if (options.ChangeCurrentDirectory)
         {
@@ -552,6 +554,16 @@ internal static class GateRunner
             {
                 // Ruling R64: a plain restore is a no-op when the assets file exists but is corrupt.
                 return (null, DidNotRun(report, "project(s) are not restored", "run 'dotnet restore --force'", failures));
+            }
+
+            if (failures.All(f => f.StartsWith("V055:", StringComparison.Ordinal)))
+            {
+                // Deterministic: the same restore log gives the same gap, so a retry only spends the time limit.
+                return (null, DidNotRun(
+                    report,
+                    "the dependency vulnerability check is incomplete (dependencyAudit: required)",
+                    "make NuGet audit complete (audit source reachable, NuGetAudit not false, NuGetAuditMode=all) and run 'dotnet restore --force', or change dependencyAudit in .openvulscan.json",
+                    failures));
             }
 
             messages.AddRange(failures);

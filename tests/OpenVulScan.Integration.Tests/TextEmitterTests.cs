@@ -20,7 +20,7 @@ public class TextEmitterTests
         var diagnostics = new List<Diagnostic>();
         var fails = new List<AnalysisFail>();
 
-        await TextEmitter.WriteAsync(diagnostics, fails, stream, CancellationToken.None);
+        await TextEmitter.WriteAsync(diagnostics, fails, stream, cancellationToken: CancellationToken.None);
 
         stream.Position = 0;
         using var reader = new StreamReader(stream);
@@ -46,7 +46,7 @@ public class TextEmitterTests
         var diagnostics = new List<Diagnostic> { diagnostic };
         var fails = new List<AnalysisFail>();
 
-        await TextEmitter.WriteAsync(diagnostics, fails, stream, CancellationToken.None);
+        await TextEmitter.WriteAsync(diagnostics, fails, stream, cancellationToken: CancellationToken.None);
 
         stream.Position = 0;
         using var reader = new StreamReader(stream);
@@ -66,7 +66,7 @@ public class TextEmitterTests
         var diagnostics = new List<Diagnostic> { diagnostic };
         var fails = new List<AnalysisFail>();
 
-        await TextEmitter.WriteAsync(diagnostics, fails, stream, CancellationToken.None);
+        await TextEmitter.WriteAsync(diagnostics, fails, stream, cancellationToken: CancellationToken.None);
 
         stream.Position = 0;
         using var reader = new StreamReader(stream);
@@ -101,7 +101,7 @@ public class TextEmitterTests
             new("F003", "Fail no line", "src/Baz.cs", null)
         };
 
-        await TextEmitter.WriteAsync(diagnostics, fails, stream, CancellationToken.None);
+        await TextEmitter.WriteAsync(diagnostics, fails, stream, cancellationToken: CancellationToken.None);
 
         stream.Position = 0;
         using var reader = new StreamReader(stream);

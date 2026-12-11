@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
@@ -49,6 +50,7 @@ public class ProjectLoader
         {
             var project = await workspace.OpenProjectAsync(path, cancellationToken: ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
+            ReclassifyRestoreWarnings(workspaceDiagnostics, project.Solution);
 
             if (overlay is not null)
             {
@@ -65,6 +67,7 @@ public class ProjectLoader
             var loadedProject = new LoadedProject(project.Name, project.FilePath!, compilation, diagnostics, workspaceDiagnostics)
             {
                 MissingAssetsFile = IsUnrestored(project),
+                AssetsFilePath = FindAssetsFile(project),
             };
 
             if (HasMissingSdk(workspaceDiagnostics))
@@ -116,6 +119,7 @@ public class ProjectLoader
 
         var solution = await workspace.OpenSolutionAsync(path, cancellationToken: ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
+        ReclassifyRestoreWarnings(workspaceDiagnostics, solution);
 
         if (overlay is not null)
         {
@@ -140,6 +144,7 @@ public class ProjectLoader
                 loadedProject = new LoadedProject(project.Name, project.FilePath!, compilation, diagnostics, workspaceDiagnostics)
                 {
                     MissingAssetsFile = IsUnrestored(project),
+                    AssetsFilePath = FindAssetsFile(project),
                 };
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -278,12 +283,19 @@ public class ProjectLoader
     /// <c>artifacts/obj/&lt;project&gt;</c>, <c>artifacts/obj</c>, <c>artifacts</c> in the artifacts layout. A
     /// design-time build skips package resolution without that file, so the project loads without its packages.
     /// </summary>
-    private static bool IsUnrestored(Project project)
+    private static bool IsUnrestored(Project project) =>
+        project.CompilationOutputInfo.AssemblyPath is not null
+        && project.FilePath is not null
+        && IsSdkStyle(project.FilePath)
+        && FindAssetsFile(project) is null;
+
+    /// <summary>The project's <c>project.assets.json</c>, searched as <see cref="IsUnrestored"/> describes; null when none.</summary>
+    private static string? FindAssetsFile(Project project)
     {
         var assemblyPath = project.CompilationOutputInfo.AssemblyPath;
-        if (assemblyPath is null || project.FilePath is null || !IsSdkStyle(project.FilePath))
+        if (assemblyPath is null || project.FilePath is null)
         {
-            return false;
+            return null;
         }
 
         var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(project.FilePath))!;
@@ -291,13 +303,128 @@ public class ProjectLoader
              directory is not null && !IsSelfOrAncestor(directory.FullName, projectDirectory);
              directory = directory.Parent)
         {
-            if (File.Exists(Path.Combine(directory.FullName, "project.assets.json")))
+            var assets = Path.Combine(directory.FullName, "project.assets.json");
+            if (File.Exists(assets))
             {
-                return false;
+                return assets;
             }
         }
 
-        return true;
+        return null;
+    }
+
+    /// <summary>
+    /// The design-time build replays the restore log of <c>project.assets.json</c>, and MSBuildWorkspace reports every
+    /// replayed message as a Failure. A NuGet restore warning (audit NU1900-NU1905, NU1510, NU1603…) does not stop a
+    /// project from loading, so it goes back to Warning and never becomes V051/V052. <c>obj/</c> is writable by whoever
+    /// edits the tree, so the match is exact: the failure names the project that owns the restore log, and its whole
+    /// replayed text (<see cref="ReplayedText"/>) is the message of one of that log's Warning entries that no Error entry
+    /// repeats. Restore errors and a missing SDK stay failures.
+    /// </summary>
+    private static void ReclassifyRestoreWarnings(List<WorkspaceDiagnostic> diagnostics, Solution solution)
+    {
+        if (!diagnostics.Exists(d => d.Kind == WorkspaceDiagnosticKind.Failure))
+        {
+            return;
+        }
+
+        var warnings = new Dictionary<string, HashSet<string>>(PathComparer);
+        var errors = new HashSet<string>(StringComparer.Ordinal);
+        var assetsFiles = new HashSet<string>(PathComparer);
+        foreach (var project in solution.Projects)
+        {
+            if (project.FilePath is { } projectPath && FindAssetsFile(project) is { } assets && assetsFiles.Add(assets))
+            {
+                var fullPath = Path.GetFullPath(projectPath);
+                if (!warnings.TryGetValue(fullPath, out var messages))
+                {
+                    warnings[fullPath] = messages = new HashSet<string>(StringComparer.Ordinal);
+                }
+
+                messages.UnionWith(ReadRestoreLog(assets, errors));
+            }
+        }
+
+        foreach (var messages in warnings.Values)
+        {
+            messages.ExceptWith(errors);
+        }
+
+        for (var i = 0; i < diagnostics.Count; i++)
+        {
+            var message = diagnostics[i].Message;
+            if (diagnostics[i].Kind == WorkspaceDiagnosticKind.Failure
+                && !IsMissingSdkMessage(message)
+                && warnings.Any(w => ReplayedText(message, w.Key) is { } text && w.Value.Contains(text)))
+            {
+                diagnostics[i] = new WorkspaceDiagnostic(WorkspaceDiagnosticKind.Warning, message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The text Roslyn wrapped as "Msbuild failed when processing the file '{project}' with message: {text}" (wording
+    /// localized): everything after the first colon that follows <paramref name="projectPath"/>, or null when the
+    /// failure does not name that project.
+    /// </summary>
+    private static string? ReplayedText(string failure, string projectPath)
+    {
+        var at = failure.IndexOf(projectPath, PathComparison);
+        if (at < 0)
+        {
+            return null;
+        }
+
+        var start = at + projectPath.Length;
+        var colon = failure.AsSpan(start).IndexOfAny(':', '\uFF1A');
+        return colon < 0 ? null : failure[(start + colon + 1)..].TrimStart();
+    }
+
+    /// <summary>
+    /// The messages of the Warning entries of the <c>logs</c> array; the messages of its Error entries go to
+    /// <paramref name="errors"/>. An unreadable file yields none.
+    /// </summary>
+    private static List<string> ReadRestoreLog(string assetsFile, HashSet<string> errors)
+    {
+        var warnings = new List<string>();
+        try
+        {
+            using var stream = File.OpenRead(assetsFile);
+            using var document = JsonDocument.Parse(stream);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("logs", out var logs)
+                || logs.ValueKind != JsonValueKind.Array)
+            {
+                return warnings;
+            }
+
+            foreach (var entry in logs.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object
+                    || !entry.TryGetProperty("level", out var level) || level.ValueKind != JsonValueKind.String
+                    || !entry.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.String
+                    || message.GetString() is not { Length: > 0 } text)
+                {
+                    continue;
+                }
+
+                if (level.ValueEquals("Error"))
+                {
+                    errors.Add(text);
+                }
+                else if (level.ValueEquals("Warning"))
+                {
+                    warnings.Add(text);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // No claim about a restore log that cannot be read: its failures stay failures.
+            warnings.Clear();
+        }
+
+        return warnings;
     }
 
     private static bool IsSelfOrAncestor(string directory, string of)

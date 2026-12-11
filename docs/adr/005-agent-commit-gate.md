@@ -73,7 +73,11 @@ matches are listed in the report.
 Precedence is 3 over 2 over 1 over 0; findings and violations are always reported together, and
 a violation found before a later failure is still reported. Any infrastructure problem (git
 failure, load failure after one retry, unrestored projects, unstaged project or evaluation
-files, the 9-minute limit, any unexpected exception) is exit 2, never 1.
+files, the 9-minute limit, any unexpected exception) is exit 2, never 1. With
+`"dependencyAudit": "required"` an incomplete NuGet vulnerability check (V055: NU1900, NU1905,
+`NuGetAudit=false`, `NuGetAuditMode=direct`, no audit, `packages.config`, an unreadable assets file)
+is also exit 2, without the load retry (the same restore log gives the same result); vulnerable
+packages themselves never change the gate's result (blocking new ones is ovs-90e).
 
 **6. Remedies are for the human.** Every remedy the gate prints (restore, bump the pin, edit the
 config) is an instruction to the human. The agent does not repair the environment, does not

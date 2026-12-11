@@ -22,6 +22,7 @@ public static class JsonEmitter
         IReadOnlyList<AnalysisFail> fails,
         IReadOnlyList<RuleDescriptor> rules,
         Stream outputStream,
+        DependencyAuditReport? dependencies = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(diagnostics);
@@ -52,11 +53,23 @@ public static class JsonEmitter
             f.Line,
         }).ToList();
 
+        var report = dependencies ?? DependencyAuditReport.Empty;
         var output = new
         {
             Rules = rules,
             Diagnostics = jsonDiagnostics,
             Fails = jsonFails,
+            DependencyVulnerabilities = report.Vulnerabilities.Select(v => new
+            {
+                Project = v.ProjectPath,
+                Package = v.PackageId,
+                v.Version,
+                v.Code,
+                v.Severity,
+                Advisory = v.Advisory?.AbsoluteUri,
+                v.Message,
+            }).ToList(),
+            DependencyAuditGaps = report.Gaps.Select(g => new { Project = g.ProjectPath, g.Message }).ToList(),
         };
 
         var json = BidiText.EscapeInJson(JsonSerializer.Serialize(output, s_jsonOptions));

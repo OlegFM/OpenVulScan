@@ -8,4 +8,7 @@ public sealed record SarifResult(
     [property: JsonPropertyName("message")] SarifMessage Message,
     [property: JsonPropertyName("locations")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<SarifLocation>? Locations);
+    IReadOnlyList<SarifLocation>? Locations,
+    [property: JsonPropertyName("partialFingerprints")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyDictionary<string, string>? PartialFingerprints = null);

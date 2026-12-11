@@ -92,6 +92,7 @@ dotnet test --filter "FullyQualifiedName~V3001Tests"
 # Run the CLI against a solution / project
 dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.slnx
 dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.slnx --pretty   # grouped report for the terminal (not with --format)
+dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.slnx --dependency-audit off|report|required   # vulnerable NuGet packages from project.assets.json (default report; required: incomplete check = V055)
 dotnet run --project src/OpenVulScan.Cli -- analyze path/to/MyApp.csproj --format sarif --output result.sarif
 dotnet run --project src/OpenVulScan.Cli -- rules list
 dotnet run --project src/OpenVulScan.Cli -- baseline create OpenVulScan.slnx
@@ -143,7 +144,7 @@ Entry point: `src/OpenVulScan.Cli/Program.cs` → `AnalyzeCommand` → `AnalyzeC
   - `DataFlowRule<TLattice>` exposes `Lattice`, `Transfer`, optional `EdgeRefiner`, and an `OnState(operation, state, context)` callback driven by the worklist solver.
 - `OpenVulScan.Rules.{Ast, DataFlow, PathSensitive, Taint, Performance}` — separate assemblies, one rule per file (filename = rule code), named `V3xxxRuleName.cs`.
 - `OpenVulScan.Sarif` — SARIF 2.1.0 emitter, JSON emitter, plain-text emitter.
-- `OpenVulScan.Configuration` — `.openvulscan.json` loader (`OpenVulScanConfigLoader`, `OpenVulScanConfig`, `ConfigException`); `gate.rules`, baseline path, include/exclude.
+- `OpenVulScan.Configuration` — `.openvulscan.json` loader (`OpenVulScanConfigLoader`, `OpenVulScanConfig`, `ConfigException`); `gate.rules`, baseline path, include/exclude, `dependencyAudit` (off|report|required).
 - `OpenVulScan.Cache` — placeholder for the incremental cache (Phase 3+).
 - `OpenVulScan.Cli` subfolders (agent commit gate, ADR-005):
   - `Gate/` — `ovs gate`: pre-commit analysis of the index with overlay, policy checks, exit codes 0-3.

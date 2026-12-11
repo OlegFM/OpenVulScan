@@ -49,6 +49,54 @@ src/App/UserService.cs
 при заданной переменной `NO_COLOR` отчёт выходит без цвета. Управляющие и bidi-символы из путей и
 сообщений показываются как `\uXXXX`. `--pretty` вместе с `--format` — ошибка.
 
+### Уязвимые зависимости
+
+`analyze` читает результаты NuGet audit из `obj/project.assets.json`, который пишет `dotnet restore`,
+и выводит отдельный раздел: пакеты с известными уязвимостями (NU1901–NU1904), которые попадают в
+вывод проекта. Пакет, исключённый из вывода через `ExcludeAssets`, в список не попадает, даже если
+NuGet его отметил: в `project.assets.json` у такого пакета остаются только заглушки `_._`. Данные
+берутся с последнего restore; чтобы увидеть новые advisory, выполните `dotnet restore --force`.
+
+```text
+Vulnerable dependencies
+  src/App/App.csproj
+    high      System.Security.Cryptography.Pkcs 9.0.0  https://github.com/advisories/GHSA-846f-f764-76mx
+    check incomplete: Error occurred while getting package vulnerability data: ...
+
+3 findings (1 error, 2 warnings) in 2 files, 0 analysis failures, 1 vulnerable dependency
+```
+
+Уязвимости не меняют код выхода. Проверка бывает неполной:
+
+- NU1900 — источник данных об уязвимостях недоступен;
+- NU1905 — источник из `auditSources` не отдаёт данных об уязвимостях;
+- `NuGetAudit=false` — аудит выключен;
+- `NuGetAuditMode=direct` — транзитивные пакеты не проверяются; это значение по умолчанию для проектов
+  до net10.0, исправляется `<NuGetAuditMode>all</NuGetAuditMode>`;
+- restore без NuGet audit (в `project.assets.json` нет `restoreAuditProperties`);
+- проект с `packages.config`: его результаты аудита в `project.assets.json` не попадают;
+- нечитаемый `project.assets.json`.
+
+Если `auditSources` в NuGet.Config не заданы, NuGet берёт данные из источников пакетов и NU1905 не
+выдаёт: частный фид без данных об уязвимостях следа не оставит. Чтобы такая проверка не прошла
+незаметно, добавьте в `auditSources` nuget.org (`https://api.nuget.org/v3/index.json` или
+`https://data.nuget.org/v3/index.json`).
+
+Что делать с неполной проверкой, решает режим: `analyze --dependency-audit`, а для гейта и команд
+`baseline` — ключ `dependencyAudit` в `.openvulscan.json`.
+
+| Режим | Раздел | Неполная проверка |
+|---|---|---|
+| `off` | нет | не проверяется |
+| `report` (по умолчанию) | есть | строка `check incomplete` в разделе |
+| `required` | есть | отказ анализа V055: `analyze` выходит с кодом 1, гейт — с кодом 2, `baseline create` отказывает |
+
+В `--format text` раздел выводится строками `[VULNERABLE]` и `[AUDIT]`, в JSON — массивами
+`dependencyVulnerabilities` и `dependencyAuditGaps` (они есть всегда). В SARIF каждая уязвимость —
+результат с `ruleId` NU1901–NU1904 (low — `note`, moderate — `warning`, high и critical — `error`),
+неполная проверка — результат `DependencyAudit` уровня `note`; место у всех — файл проекта. Гейт и
+команды `baseline` раздел не печатают и реагируют только на V055 в режиме `required`.
+
 ## Дорожная карта
 
 | Фаза | Срок | Ключевой артефакт |
@@ -133,14 +181,17 @@ baseline. Агент не может подавить находку: новые
   "solution": "OpenVulScan.slnx",
   "baseline": ".openvulscan/baseline.tsv",
   "gate": { "rules": ["V3001", "V3022"] },
-  "exclude": ["tests/Fixtures/**"]
+  "exclude": ["tests/Fixtures/**"],
+  "dependencyAudit": "report"
 }
 ```
 
 - `solution` — обязательный путь относительно корня репозитория;
 - `baseline` — по умолчанию `.openvulscan/baseline.tsv`;
 - `gate.rules` — белый список правил; неизвестный код или пустой список — выход 2;
-- `exclude` — glob-маски путей, которые гейт не проверяет.
+- `exclude` — glob-маски путей, которые гейт не проверяет;
+- `dependencyAudit` — `off`, `report` (по умолчанию) или `required`; при `required` неполная проверка
+  уязвимых зависимостей — отказ V055 (см. «Уязвимые зависимости»).
 
 Наличие файла означает «в этой ветке гейт подключён»; без него гейт пропускает коммит.
 Baseline создаётся командами `ovs baseline create|update|prune|diff`.
@@ -151,7 +202,7 @@ Baseline создаётся командами `ovs baseline create|update|prune
 |---|---|
 | 0 | коммит проходит (в том числе нет изменений C#/проектов или гейт не подключён) |
 | 1 | коммит добавляет новые находки или вызывает ошибки компиляции |
-| 2 | анализ не выполнялся или ему нельзя доверять: проекты не загрузились или не восстановлены, инструмент не восстановлен или его версия не совпадает с закреплённой, есть неиндексированные правки проектных файлов, `gate.rules` пуст или содержит неизвестный код, ошибки компиляции есть и в HEAD, истёк лимит времени |
+| 2 | анализ не выполнялся или ему нельзя доверять: проекты не загрузились или не восстановлены, инструмент не восстановлен или его версия не совпадает с закреплённой, есть неиндексированные правки проектных файлов, `gate.rules` пуст или содержит неизвестный код, ошибки компиляции есть и в HEAD, истёк лимит времени, проверка уязвимых зависимостей неполна при `dependencyAudit: required` (V055) |
 | 3 | нарушение политики (подавления, baseline, защищённые файлы) |
 
 Приоритет: 3 важнее 2, 2 важнее 1. Текстовый отчёт идёт в stderr; `--format json` пишет JSON в

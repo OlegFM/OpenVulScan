@@ -220,7 +220,7 @@ public sealed class PrettyEmitterTests
             stream,
             s_base,
             color: false,
-            CancellationToken.None);
+            cancellationToken: CancellationToken.None);
 
         var bytes = stream.ToArray();
         Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF, "no BOM expected");
@@ -235,7 +235,7 @@ public sealed class PrettyEmitterTests
         bool color = false)
     {
         using var stream = new MemoryStream();
-        await PrettyEmitter.WriteAsync(diagnostics, fails ?? [], stream, s_base, color, CancellationToken.None).ConfigureAwait(false);
+        await PrettyEmitter.WriteAsync(diagnostics, fails ?? [], stream, s_base, color, cancellationToken: CancellationToken.None).ConfigureAwait(false);
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 

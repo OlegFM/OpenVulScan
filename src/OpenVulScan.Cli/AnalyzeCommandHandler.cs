@@ -40,13 +40,15 @@ internal sealed class AnalyzeCommandHandler
                     Exclude = options.Exclude,
                     BaselinePath = options.Suppress,
                     RuleCodes = ruleCodes,
+                    DependencyAudit = options.DependencyAudit,
                 },
                 cancellationToken).ConfigureAwait(false);
             var filteredDiagnostics = result.Diagnostics;
             var fails = result.Fails;
             var registry = result.Registry;
 
-            await WriteOutputAsync(filteredDiagnostics, fails, registry.GetAll(), options, outputStream, cancellationToken).ConfigureAwait(false);
+            await WriteOutputAsync(filteredDiagnostics, fails, registry.GetAll(), result.Dependencies, options, outputStream, cancellationToken)
+                .ConfigureAwait(false);
 
             var hasErrors = filteredDiagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
             var hasFails = fails.Count > 0;
@@ -84,6 +86,7 @@ internal sealed class AnalyzeCommandHandler
         IReadOnlyList<Diagnostic> diagnostics,
         IReadOnlyList<AnalysisFail> fails,
         IReadOnlyList<RuleDescriptor> rules,
+        DependencyAuditReport dependencies,
         AnalyzeOptions options,
         Stream outputStream,
         CancellationToken cancellationToken)
@@ -91,19 +94,20 @@ internal sealed class AnalyzeCommandHandler
         var format = options.Format;
         if (string.Equals(format, "sarif", StringComparison.OrdinalIgnoreCase))
         {
-            WriteSarif(diagnostics, fails, rules, outputStream);
+            WriteSarif(diagnostics, fails, rules, dependencies, outputStream);
         }
         else if (string.Equals(format, "json", StringComparison.OrdinalIgnoreCase))
         {
-            await JsonEmitter.WriteAsync(diagnostics, fails, rules, outputStream, cancellationToken).ConfigureAwait(false);
+            await JsonEmitter.WriteAsync(diagnostics, fails, rules, outputStream, dependencies, cancellationToken).ConfigureAwait(false);
         }
         else if (string.Equals(format, "text", StringComparison.OrdinalIgnoreCase))
         {
-            await TextEmitter.WriteAsync(diagnostics, fails, outputStream, cancellationToken).ConfigureAwait(false);
+            await TextEmitter.WriteAsync(diagnostics, fails, outputStream, dependencies, cancellationToken).ConfigureAwait(false);
         }
         else if (string.Equals(format, "pretty", StringComparison.OrdinalIgnoreCase))
         {
-            await PrettyEmitter.WriteAsync(diagnostics, fails, outputStream, Environment.CurrentDirectory, options.Color, cancellationToken)
+            await PrettyEmitter.WriteAsync(
+                diagnostics, fails, outputStream, Environment.CurrentDirectory, options.Color, dependencies, cancellationToken)
                 .ConfigureAwait(false);
         }
         else
@@ -116,12 +120,13 @@ internal sealed class AnalyzeCommandHandler
         IReadOnlyList<Diagnostic> diagnostics,
         IReadOnlyList<AnalysisFail> fails,
         IReadOnlyList<RuleDescriptor> rules,
+        DependencyAuditReport dependencies,
         Stream outputStream)
     {
         var writer = new SarifWriter(
             "OpenVulScan",
             typeof(Program).Assembly.GetName().Version?.ToString() ?? "0.0.0");
-        writer.Write(diagnostics, fails, rules, outputStream);
+        writer.Write(diagnostics, fails, rules, outputStream, dependencies);
     }
 
     private static async Task WriteErrorAsync(Stream outputStream, string message)

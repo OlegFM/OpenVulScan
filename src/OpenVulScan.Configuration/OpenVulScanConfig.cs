@@ -5,4 +5,8 @@ public sealed record OpenVulScanConfig(
     string Solution,
     string Baseline,
     IReadOnlyList<string> GateRules,
-    IReadOnlyList<string> Exclude);
+    IReadOnlyList<string> Exclude)
+{
+    /// <summary><c>dependencyAudit</c>: what an incomplete NuGet vulnerability check means (default <c>report</c>).</summary>
+    public DependencyAuditMode DependencyAudit { get; init; } = DependencyAuditMode.Report;
+}

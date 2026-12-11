@@ -42,6 +42,22 @@ public sealed class GateRetryTests
     }
 
     [Fact]
+    public async Task IncompleteDependencyAuditReturns2WithoutRetry()
+    {
+        using var temp = await LightGateRepo.CreateAsync();
+        var analysis = new FakeAnalysis(
+            () => WithFails(temp, new AnalysisFail("V055", "Dependency vulnerability check did not run for 'App.csproj': source down", "App.csproj")));
+
+        var report = await GateRunner.RunAsync(Index(temp), analysis.RunAsync, s_ct);
+
+        Assert.Equal(GateExitCode.DidNotRun, report.ExitCode);
+        Assert.Equal("the dependency vulnerability check is incomplete (dependencyAudit: required)", report.Notice);
+        Assert.StartsWith("make NuGet audit complete", report.Remedy, StringComparison.Ordinal);
+        Assert.Equal(["V055: Dependency vulnerability check did not run for 'App.csproj': source down"], report.Fails);
+        Assert.Equal(1, analysis.Calls);
+    }
+
+    [Fact]
     public async Task V052FailTriggersRetry()
     {
         using var temp = await LightGateRepo.CreateAsync();

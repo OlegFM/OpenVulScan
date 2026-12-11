@@ -153,6 +153,8 @@ internal static class BaselineCommandHandler
             {
                 Exclude = config?.Exclude,
                 RuleCodes = ruleSet,
+                // Baselines hold code findings: only an incomplete check in required mode (V055) stops them.
+                DependencyAudit = config?.DependencyAudit == DependencyAuditMode.Required ? DependencyAuditMode.Required : DependencyAuditMode.Off,
             },
             ct).ConfigureAwait(false);
 

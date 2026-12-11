@@ -22,6 +22,7 @@ public static class PrettyEmitter
         Stream outputStream,
         string baseDirectory,
         bool color,
+        DependencyAuditReport? dependencies = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(diagnostics);
@@ -49,6 +50,12 @@ public static class PrettyEmitter
             sections.Add(FailureLines(fails, baseDirectory, color));
         }
 
+        var report = dependencies ?? DependencyAuditReport.Empty;
+        if (report.Vulnerabilities.Count > 0 || report.Gaps.Count > 0)
+        {
+            sections.Add(DependencyLines(report, baseDirectory, color));
+        }
+
         var lines = new List<string>();
         foreach (var section in sections)
         {
@@ -65,7 +72,9 @@ public static class PrettyEmitter
             lines.Add(string.Empty);
         }
 
-        lines.Add(Summary(findings, fails.Count));
+        // A package with several advisories is one vulnerable dependency (per project, as the section lists them).
+        var vulnerablePackages = report.Vulnerabilities.Select(v => (v.ProjectPath, v.PackageId, v.Version)).Distinct().Count();
+        lines.Add(Summary(findings, fails.Count, vulnerablePackages));
 
         using var writer = new StreamWriter(outputStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), leaveOpen: true);
         foreach (var line in lines)
@@ -204,6 +213,42 @@ public static class PrettyEmitter
         return lines;
     }
 
+    /// <summary>
+    /// "Vulnerable dependencies": per project (sorted like files), its vulnerable packages with severity, version and
+    /// advisory, then the reasons its check is incomplete.
+    /// </summary>
+    private static List<string> DependencyLines(DependencyAuditReport report, string baseDirectory, bool color)
+    {
+        const int SeverityWidth = 8; // "moderate", "critical"
+        var lines = new List<string> { Paint("Vulnerable dependencies", Bold, color) };
+        var projects = report.Vulnerabilities.Select(v => v.ProjectPath)
+            .Concat(report.Gaps.Select(g => g.ProjectPath))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(p => p, StringComparer.Ordinal);
+        foreach (var project in projects)
+        {
+            lines.Add("  " + DisplayPath(project, baseDirectory));
+            foreach (var vulnerability in report.Vulnerabilities.Where(v => v.ProjectPath == project))
+            {
+                var severity = Visible(vulnerability.Severity);
+                var painted = vulnerability.Severity is "high" or "critical" ? Paint(severity, Red, color) : severity;
+                var version = vulnerability.Version.Length > 0 ? " " + Visible(vulnerability.Version) : string.Empty;
+                var advisory = vulnerability.Advisory is null ? string.Empty : "  " + Visible(vulnerability.Advisory.AbsoluteUri);
+                lines.Add(
+                    "    " + painted + new string(' ', Math.Max(SeverityWidth - severity.Length, 0) + 2)
+                    + Visible(vulnerability.PackageId) + version + advisory);
+            }
+
+            foreach (var gap in report.Gaps.Where(g => g.ProjectPath == project))
+            {
+                AddMessage(lines, "    check incomplete: ", "    check incomplete: ".Length, gap.Message);
+            }
+        }
+
+        return lines;
+    }
+
     /// <summary>Adds the message after <paramref name="prefix"/>; continuation lines start at the message column.</summary>
     private static void AddMessage(List<string> lines, string prefix, int messageColumn, string message)
     {
@@ -215,9 +260,14 @@ public static class PrettyEmitter
         }
     }
 
-    private static string Summary(List<Finding> findings, int failCount)
+    private static string Summary(List<Finding> findings, int failCount, int vulnerableCount)
     {
         var failures = Count(failCount, "analysis failure", "analysis failures");
+        if (vulnerableCount > 0)
+        {
+            failures += ", " + Count(vulnerableCount, "vulnerable dependency", "vulnerable dependencies");
+        }
+
         if (findings.Count == 0)
         {
             return "No findings, " + failures;

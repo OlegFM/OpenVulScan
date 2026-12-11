@@ -31,7 +31,12 @@ public sealed class SarifWriter
         _toolVersion = toolVersion;
     }
 
-    public void Write(IReadOnlyList<Diagnostic> diagnostics, IReadOnlyList<AnalysisFail> fails, IReadOnlyList<RuleDescriptor> rules, Stream output)
+    public void Write(
+        IReadOnlyList<Diagnostic> diagnostics,
+        IReadOnlyList<AnalysisFail> fails,
+        IReadOnlyList<RuleDescriptor> rules,
+        Stream output,
+        DependencyAuditReport? dependencies = null)
     {
         ArgumentNullException.ThrowIfNull(fails);
         ArgumentNullException.ThrowIfNull(output);
@@ -55,21 +60,29 @@ public sealed class SarifWriter
                 RuleId: fail.Code,
                 Level: "error",
                 Message: new SarifMessage(fail.Message),
-                Locations: fail.FilePath != null
-                    ? new List<SarifLocation>
-                    {
-                        new SarifLocation(
-                            PhysicalLocation: new SarifPhysicalLocation(
-                                ArtifactLocation: new SarifArtifactLocation(
-                                    Uri: fail.FilePath),
-                                Region: new SarifRegion(
-                                    StartLine: fail.Line ?? 1,
-                                    StartColumn: 1,
-                                    EndLine: fail.Line ?? 1,
-                                    EndColumn: 1)))
-                    }
-                    : null));
+                Locations: fail.FilePath != null ? AtFile(fail.FilePath, fail.Line ?? 1) : null));
         }
+
+        // Vulnerable dependencies: NuGet's code is the rule id; a gap of the check is a note on the project. Results share
+        // the project file's first line, so a fingerprint per package keeps code scanning from merging them into one alert.
+        var report = dependencies ?? DependencyAuditReport.Empty;
+        results.AddRange(report.Vulnerabilities.Select(v => new SarifResult(
+            RuleId: v.Code,
+            Level: v.Severity switch
+            {
+                "low" => "note",
+                "moderate" => "warning",
+                _ => "error",
+            },
+            Message: new SarifMessage(v.Message),
+            Locations: AtFile(v.ProjectPath, 1),
+            PartialFingerprints: Fingerprint($"{v.PackageId.ToUpperInvariant()}|{v.Version}|{v.Advisory?.AbsoluteUri ?? v.Code}"))));
+        results.AddRange(report.Gaps.Select(g => new SarifResult(
+            RuleId: "DependencyAudit",
+            Level: "note",
+            Message: new SarifMessage(g.Message),
+            Locations: AtFile(g.ProjectPath, 1),
+            PartialFingerprints: Fingerprint("AUDIT|" + g.Message))));
 
         var log = new SarifLog(
             Schema: "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
@@ -106,6 +119,16 @@ public sealed class SarifWriter
         DiagnosticSeverity.Hidden => "none",
         _ => "none"
     };
+
+    private static Dictionary<string, string> Fingerprint(string key) => new(StringComparer.Ordinal) { ["ovsDependency/v1"] = key };
+
+    private static List<SarifLocation> AtFile(string path, int line) =>
+    [
+        new SarifLocation(
+            PhysicalLocation: new SarifPhysicalLocation(
+                ArtifactLocation: new SarifArtifactLocation(Uri: path),
+                Region: new SarifRegion(StartLine: line, StartColumn: 1, EndLine: line, EndColumn: 1))),
+    ];
 
     private static SarifPhysicalLocation MapLocation(Location location)
     {

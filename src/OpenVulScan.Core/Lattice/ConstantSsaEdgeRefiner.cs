@@ -111,6 +111,12 @@ public sealed class ConstantSsaEdgeRefiner : IEdgeRefiner<ImmutableDictionary<Ss
         bool whenTrue,
         ImmutableArray<(SsaId, object)>.Builder refinements)
     {
+        // A user-defined operator says nothing about its operands' values.
+        if (binary.OperatorMethod is { ContainingType.SpecialType: SpecialType.None })
+        {
+            return;
+        }
+
         switch (binary.OperatorKind)
         {
             case BinaryOperatorKind.Equals when whenTrue && TryGetEquality(binary, out var op, out var value):
@@ -180,18 +186,9 @@ public sealed class ConstantSsaEdgeRefiner : IEdgeRefiner<ImmutableDictionary<Ss
 
     private static bool TryGetEquality(IBinaryOperation binary, out IOperation operand, out object value)
     {
-        var left = Unwrap(binary.LeftOperand);
-        var right = Unwrap(binary.RightOperand);
-
-        if (IsTrackedReference(left) && TryGetLiteral(right, out value))
+        if ((TryGetLiteral(binary.RightOperand, out var right) && TryTrack(binary.LeftOperand, right, out operand, out value))
+            || (TryGetLiteral(binary.LeftOperand, out var left) && TryTrack(binary.RightOperand, left, out operand, out value)))
         {
-            operand = left;
-            return true;
-        }
-
-        if (IsTrackedReference(right) && TryGetLiteral(left, out value))
-        {
-            operand = right;
             return true;
         }
 
@@ -199,6 +196,46 @@ public sealed class ConstantSsaEdgeRefiner : IEdgeRefiner<ImmutableDictionary<Ss
         value = null!;
         return false;
     }
+
+    /// <summary>
+    /// The tracked variable on one side of <c>side == constant</c> and the value it holds on the equal edge.
+    /// A variable widened to the comparison type (<c>c == 97</c> with a char c) holds the constant converted
+    /// back to its own type, when that conversion is exact (ovs-0td). NaN equals nothing: no refinement.
+    /// </summary>
+    private static bool TryTrack(IOperation side, object constant, out IOperation operand, out object value)
+    {
+        operand = Unwrap(side);
+        value = constant;
+        if (constant is double.NaN or float.NaN)
+        {
+            return false;
+        }
+
+        if (IsTrackedReference(operand))
+        {
+            return true;
+        }
+
+        if (operand is IConversionOperation { Conversion: { IsImplicit: true, IsNumeric: true } } widening
+            && IsIntegral(widening.Operand.Type)
+            && Unwrap(widening.Operand) is var inner
+            && IsTrackedReference(inner)
+            && ConstantConversion.TryConvertNumeric(constant, widening.Operand.Type, out var narrowed)
+            && ConstantConversion.TryConvertNumeric(narrowed, widening.Type, out var again)
+            && Equals(again, constant))
+        {
+            operand = inner;
+            value = narrowed;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsIntegral(ITypeSymbol? type) => type?.SpecialType is SpecialType.System_Char
+        or SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16
+        or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32
+        or SpecialType.System_Int64 or SpecialType.System_UInt64;
 
     private static bool IsTrackedReference(IOperation operation) => operation switch
     {
@@ -213,23 +250,38 @@ public sealed class ConstantSsaEdgeRefiner : IEdgeRefiner<ImmutableDictionary<Ss
     {
         operation = Unwrap(operation);
 
-        if (operation is ILiteralOperation { ConstantValue: { HasValue: true, Value: { } literal } })
+        switch (operation)
         {
-            value = literal;
-            return true;
-        }
+            case ILiteralOperation { ConstantValue: { HasValue: true, Value: { } literal } }:
+                value = literal;
+                return true;
 
-        value = null!;
-        return false;
+            // A converted literal is folded in the comparison's type: `x == 5` with a long x gives 5L,
+            // and `x == 5` with a long? x converts 5 to the underlying long.
+            case IConversionOperation conversion when TryGetLiteral(conversion.Operand, out var inner)
+                && ConstantConversion.Apply(conversion, ConstantLatticeValue.Const(inner)) is
+                    { Kind: LatticeElementKind.Const, Value: { } converted }:
+                value = converted;
+                return true;
+
+            default:
+                value = null!;
+                return false;
+        }
     }
 
+    /// <summary>
+    /// Strips parentheses and the conversions that keep the value (identity, <c>T</c> to <c>T?</c>). A
+    /// variable under any other conversion is compared in another type (<c>c == 97</c> with a char c), so
+    /// the constant on the other side is not its value and no refinement applies (ovs-0td).
+    /// </summary>
     private static IOperation Unwrap(IOperation operation)
     {
         while (true)
         {
             switch (operation)
             {
-                case IConversionOperation conv:
+                case IConversionOperation conv when ConstantConversion.PreservesValue(conv):
                     operation = conv.Operand;
                     continue;
                 case IParenthesizedOperation paren:

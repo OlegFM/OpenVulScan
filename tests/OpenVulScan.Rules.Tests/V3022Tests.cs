@@ -381,4 +381,87 @@ class C
             d.Id == "V3022" &&
             d.GetMessage(CultureInfo.InvariantCulture).Contains("always true", StringComparison.Ordinal));
     }
+
+    // ovs-0td: the folded constant must keep the operand types C# uses, otherwise the
+    // message states the opposite of what the program does.
+    [Theory]
+    [InlineData("long x = 5; if (x == 5L) { }", "true")]
+    [InlineData("double d = 1; if (d / 2 == 0) { }", "false")]
+    [InlineData("char c = 'a'; if (c == 97) { }", "true")]
+    [InlineData("int i = 5; long l = i; if (l == 5L) { }", "true")]
+    public void NumericConversionsKeepThePolarity(string body, string expected)
+    {
+        var messages = Messages("class C { void M() { " + body + " } }");
+
+        Assert.Equal(["Expression is always " + expected], messages);
+    }
+
+    [Theory]
+    // `(int)d` truncates: a raw 2.7 compared with 2 would claim "always false".
+    [InlineData("class C { void M() { double d = 2.7; int i = (int)d; if (i == 2) { } } }")]
+    // `_count++` writes the field: the 0 assigned before it is no longer its value.
+    [InlineData("class C { int _count; void M() { _count = 0; _count++; if (_count == 1) { } } }")]
+    public void UnmodelledValuesAreNotReportedWithTheWrongPolarity(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
+    // ovs-0td review: folding must follow C# semantics, or give up.
+    [Theory]
+    [InlineData("class C { void M() { double x = 0; if (x / x != x / x) { } } }", "true")]
+    [InlineData("class C { void M() { double x = 0; if (x / x == x / x) { } } }", "false")]
+    [InlineData("class C { void M() { long? x = 5; if (x == 5) { } } }", "true")]
+    [InlineData("class C { void M(char c) { if (c == 'a') { if (c == 'b') { } } } }", "false")]
+    // The edge `c == 97` compares in int; c holds the char 97 converts back to, not the int 97.
+    [InlineData("class C { void M(char c) { if (c == 97) { if (c == 'a') { } } } }", "true")]
+    [InlineData("class C { void M(byte b) { if (b == 1) { if (b == 2) { } } } }", "false")]
+    [InlineData("class C { void M(long? x) { if (x == 5) { if (x == 5L) { } } } }", "true")]
+    public void FoldsWithCSharpSemantics(string source, string expected)
+    {
+        Assert.Equal(["Expression is always " + expected], Messages(source));
+    }
+
+    [Theory]
+    // Enum arithmetic on a byte-backed enum: no string concatenation fallback.
+    [InlineData("enum B : byte { X, Y } class C { void M() { B b = 0; if (b + 1 == (B)1) { } } }")]
+    // Overflow: decimal throws, int.MinValue / -1 throws; neither may abort the analysis.
+    [InlineData("class C { void M() { decimal m = 79228162514264337593543950335m; if (m + 1 > 0) { } } }")]
+    [InlineData("class C { void M() { int a = 2147483647; if ((-a - 1) / -1 > 0) { } } }")]
+    // checked arithmetic throws where the unchecked fold wraps.
+    [InlineData("class C { void M() { uint u = 0; if (checked(u - 1) > 0) { } } }")]
+    // nint is 64-bit on 64-bit hosts: folding it as int wraps too early.
+    [InlineData("class C { void M() { nint n = 2147483647; if (n + 1 > 0) { } } }")]
+    // Writes through ref/out arguments and deconstruction.
+    [InlineData("class C { void M(string s) { int x = 0; int.TryParse(s, out x); if (x == 0) { } } }")]
+    [InlineData("class C { int _n; void M() { _n = 0; System.Threading.Interlocked.Increment(ref _n); if (_n == 1) { } } }")]
+    [InlineData("class C { static void Inc(ref int v) => v++; void M() { int x = 0; Inc(ref x); if (x == 0) { } } }")]
+    [InlineData("class C { void M() { int x = 0; (x, _) = (5, 0); if (x == 0) { } } }")]
+    // 70000 is no char: the equal edge cannot narrow c.
+    [InlineData("class C { void M(char c) { if (c == 70000) { if (c == 'a') { } } } }")]
+    // A user-defined operator == says nothing about the operand's value.
+    [InlineData("struct S { public static bool operator ==(S a, int b) => true; public static bool operator !=(S a, int b) => false; public override bool Equals(object o) => true; public override int GetHashCode() => 0; } class C { void M(S s) { if (s == 5) { if (s == 6) { } } } }")]
+    public void UnfoldableValuesAreNotReported(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
+    [Fact]
+    public void EqualityEdgeKeepsTheVariableType()
+    {
+        var messages = Messages("class C { void M(long x) { if (x == 5) { if (x == 5L) { } } } }");
+
+        Assert.Equal(["Expression is always true"], messages);
+    }
+
+    private static string[] Messages(string source)
+    {
+        var compilation = CreateTestCompilation(source);
+        var rule = new V3022AlwaysTrueFalse();
+        var dispatcher = new DataFlowRuleDispatcher<ImmutableDictionary<SsaId, ConstantLatticeValue>>(new[] { rule }, compilation);
+
+        return dispatcher.Run(CancellationToken.None)
+            .Where(d => d.Id == "V3022")
+            .Select(d => d.GetMessage(CultureInfo.InvariantCulture))
+            .ToArray();
+    }
 }

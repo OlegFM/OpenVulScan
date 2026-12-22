@@ -445,6 +445,35 @@ class C
         Assert.Empty(Messages(source));
     }
 
+    // ovs-huk: a lambda or local function may run at any later call, so what it writes has no
+    // known value in the enclosing method.
+    [Theory]
+    [InlineData("using System; class C { void M() { int x = 0; Action a = () => x = 1; a(); if (x == 0) { } } }")]
+    [InlineData("class C { void M() { int x = 0; void Set() => x = 1; Set(); if (x == 0) { } } }")]
+    [InlineData("using System; class C { int _n; void M() { _n = 0; Action a = () => _n = 1; a(); if (_n == 0) { } } }")]
+    [InlineData("using System.Collections.Generic; class C { void M(List<int> items) { var changed = false; items.ForEach(i => { changed = true; }); if (changed) { } } }")]
+    [InlineData("using System; class C { event EventHandler E; void M() { var raised = false; E += (s, e) => raised = true; E(this, EventArgs.Empty); if (raised) { } } }")]
+    [InlineData("using System; class C { void M() { int n = 0; Action a = () => n++; a(); if (n == 0) { } } }")]
+    [InlineData("using System; class C { void M() { int x = 0; Action a = delegate { x += 1; }; a(); if (x == 0) { } } }")]
+    [InlineData("using System; class C { void M() { int x = 0; Action a = () => { Action b = () => x = 1; b(); }; a(); if (x == 0) { } } }")]
+    [InlineData("using System; class C { static void Inc(ref int v) => v++; void M() { int x = 0; Action a = () => Inc(ref x); a(); if (x == 0) { } } }")]
+    [InlineData("using System; class C { void M() { int x = 0; Action a = () => (x, _) = (1, 0); a(); if (x == 0) { } } }")]
+    public void LambdaAndLocalFunctionWritesAreSeen(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
+    [Theory]
+    // Reading a captured variable, or writing another one, leaves the constant known.
+    [InlineData("using System; class C { void M() { int x = 0; Func<int> f = () => x; f(); if (x == 0) { } } }")]
+    [InlineData("using System; class C { void M() { int x = 0; int y = 0; Action a = () => y = 1; a(); if (x == 0) { } } }")]
+    // The lambda's own local shadows nothing in the enclosing method.
+    [InlineData("using System; class C { void M() { int x = 0; Action a = () => { int z = 1; z++; }; a(); if (x == 0) { } } }")]
+    public void LambdaReadsAndUnrelatedWritesKeepTheConstant(string source)
+    {
+        Assert.Equal(["Expression is always true"], Messages(source));
+    }
+
     [Fact]
     public void EqualityEdgeKeepsTheVariableType()
     {

@@ -23,6 +23,10 @@ public static class SsaBuilder
         // TrackedKey so that TryGetDefinitionKey can recognise these indirect defs.
         var captureToLocal = BuildCaptureToLocalMap(cfg);
 
+        // A lambda or local function may run at any later call, so a variable it writes has no known
+        // version in this CFG: it is left out of the index, and every reader treats it as unknown.
+        var untracked = KeysWrittenInNestedFunctions(cfg.OriginalOperation);
+
         // --------- Pass 1: collect def-sites and globals ---------
         var defSites = new Dictionary<TrackedKey, int>();
 
@@ -37,7 +41,7 @@ public static class SsaBuilder
         }
 
         // Globals: keys with >=2 def-sites (semi-pruned criterion).
-        var globals = new HashSet<TrackedKey>(defSites.Where(kv => kv.Value >= 2).Select(kv => kv.Key));
+        var globals = new HashSet<TrackedKey>(defSites.Where(kv => kv.Value >= 2 && !untracked.Contains(kv.Key)).Select(kv => kv.Key));
 
         // --------- Pass 2: versioning + phi placement ---------
         var definitions = ImmutableDictionary.CreateBuilder<IOperation, SsaId>();
@@ -47,6 +51,7 @@ public static class SsaBuilder
         var allVersions = new Dictionary<TrackedKey, List<SsaId>>();
 
         var nextVersion = new Dictionary<TrackedKey, int>();
+        SsaId? TryNewVersion(TrackedKey key) => untracked.Contains(key) ? null : NewVersion(key);
         SsaId NewVersion(TrackedKey key)
         {
             if (!nextVersion.TryGetValue(key, out var v)) v = 0;
@@ -74,8 +79,8 @@ public static class SsaBuilder
             foreach (var p in methodSymbol.Parameters)
             {
                 var key = new TrackedKey.Symbol(p);
-                var id = NewVersion(key);
-                current[key] = id;
+                if (TryNewVersion(key) is { } id)
+                    current[key] = id;
             }
         }
 
@@ -113,7 +118,7 @@ public static class SsaBuilder
 
             foreach (var op in TopLevelBlockOps(block))
             {
-                Walk(op, current, NewVersion, definitions, uses, captureToLocal);
+                Walk(op, current, TryNewVersion, definitions, uses, captureToLocal);
             }
 
             blockOut[block] = current;
@@ -275,6 +280,45 @@ public static class SsaBuilder
         }
     }
 
+    /// <summary>
+    /// The locals, parameters and fields of <c>this</c> written inside a lambda or local function below
+    /// <paramref name="root"/>. The CFG shows such a function as an opaque node, so this reads the original tree.
+    /// </summary>
+    private static HashSet<TrackedKey> KeysWrittenInNestedFunctions(IOperation root)
+    {
+        var keys = new HashSet<TrackedKey>();
+        foreach (var function in root.Descendants())
+        {
+            if (function is not (IAnonymousFunctionOperation or ILocalFunctionOperation)) continue;
+
+            foreach (var op in function.Descendants())
+            {
+                if (op is IDeconstructionAssignmentOperation deconstruction)
+                    AddDeconstructionTargets(deconstruction.Target, keys);
+                // `s ??= v` is lowered to a plain assignment only in the CFG.
+                else if (op is ICoalesceAssignmentOperation coalesce && TrackedKeyOf(coalesce.Target) is { } target)
+                    keys.Add(target);
+                else if (TryGetDefinitionKey(op) is { } key)
+                    keys.Add(key);
+            }
+        }
+
+        return keys;
+    }
+
+    private static void AddDeconstructionTargets(IOperation target, HashSet<TrackedKey> keys)
+    {
+        if (target is ITupleOperation tuple)
+        {
+            foreach (var element in tuple.Elements)
+                AddDeconstructionTargets(element, keys);
+        }
+        else if (TrackedKeyOf(target) is { } key)
+        {
+            keys.Add(key);
+        }
+    }
+
     /// <summary>The key of a tracked variable reference: a local, a parameter or a field of <c>this</c>.</summary>
     private static TrackedKey? TrackedKeyOf(IOperation operation) => operation switch
     {
@@ -291,7 +335,7 @@ public static class SsaBuilder
     private static void DefineDeconstructionTargets(
         IOperation target,
         Dictionary<TrackedKey, SsaId> current,
-        Func<TrackedKey, SsaId> newVersion,
+        Func<TrackedKey, SsaId?> newVersion,
         ImmutableDictionary<IOperation, SsaId>.Builder definitions,
         ImmutableDictionary<(IOperation, TrackedKey), SsaId>.Builder uses,
         IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal)
@@ -320,10 +364,10 @@ public static class SsaBuilder
         IOperation op,
         TrackedKey key,
         Dictionary<TrackedKey, SsaId> current,
-        Func<TrackedKey, SsaId> newVersion,
+        Func<TrackedKey, SsaId?> newVersion,
         ImmutableDictionary<IOperation, SsaId>.Builder definitions)
     {
-        var id = newVersion(key);
+        if (newVersion(key) is not { } id) return;
         current[key] = id;
         definitions[op] = id;
     }
@@ -339,7 +383,7 @@ public static class SsaBuilder
     private static void Walk(
         IOperation op,
         Dictionary<TrackedKey, SsaId> current,
-        Func<TrackedKey, SsaId> newVersion,
+        Func<TrackedKey, SsaId?> newVersion,
         ImmutableDictionary<IOperation, SsaId>.Builder definitions,
         ImmutableDictionary<(IOperation, TrackedKey), SsaId>.Builder uses,
         IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal = null)
@@ -371,8 +415,8 @@ public static class SsaBuilder
             var fieldKeysSnapshot = current.Keys.OfType<TrackedKey.InstanceField>().ToList();
             foreach (var key in fieldKeysSnapshot)
             {
-                var id = newVersion(key);
-                current[key] = id;
+                if (newVersion(key) is { } id)
+                    current[key] = id;
             }
             return;
         }
@@ -384,7 +428,7 @@ public static class SsaBuilder
     private static void WalkChildren(
         IOperation op,
         Dictionary<TrackedKey, SsaId> current,
-        Func<TrackedKey, SsaId> newVersion,
+        Func<TrackedKey, SsaId?> newVersion,
         ImmutableDictionary<IOperation, SsaId>.Builder definitions,
         ImmutableDictionary<(IOperation, TrackedKey), SsaId>.Builder uses,
         IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal = null)

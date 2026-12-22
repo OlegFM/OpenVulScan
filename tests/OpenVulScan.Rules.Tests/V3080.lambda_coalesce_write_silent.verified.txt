@@ -1,0 +1,15 @@
+﻿{
+  RuleCode: V3080,
+  TestCase: lambda_coalesce_write_silent,
+  Source:
+class C
+{
+    int M()
+    {
+        string s = null;
+        System.Action a = () => s ??= string.Empty;
+        a();
+        return s.Length;
+    }
+}
+}

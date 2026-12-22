@@ -50,8 +50,12 @@ All notable changes to this project are documented in this file. The format is b
   did not see are definitions now: `_count++` on an instance field, `out x`/`ref x` arguments
   (`int.TryParse(s, out x)`), deconstruction targets (`(x, _) = (5, 0)`). An equality edge
   (`if (c == 97)`) narrows a variable in its own type (the char `'a'`, not the int 97), or not at all
-  when the constant does not convert back exactly. Writes inside lambdas and local functions are still
-  not seen (tracked separately).
+  when the constant does not convert back exactly.
+- **Writes inside lambdas and local functions are no longer ignored** (ovs-huk):
+  `int x = 0; Action a = () => x = 1; a(); if (x == 0)` was reported as always true. A local, parameter
+  or field of `this` that a lambda or local function writes is now unknown throughout the enclosing
+  method, for every data-flow rule (V3022, V3080, ...). This also drops findings on such a variable
+  before the lambda is created.
 - The commit gate and the Claude Code guard treat the repo-root `dotnet-tools.json` (the manifest
   `dotnet tool install` creates by default since .NET 10) like `.config/dotnet-tools.json`: the gate
   checks the `openvulscan.cli` pin in each manifest present (exit 2 on a mismatch), and both are

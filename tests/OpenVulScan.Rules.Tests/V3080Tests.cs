@@ -163,4 +163,21 @@ class C
         var n = s.Length;
     }
 }");
+
+    // ovs-huk: a() may have assigned s.
+    [Fact]
+    public Task LambdaCoalesceWriteSilent() => SnapshotTestHarness.RunRuleSnapshotAsync(
+        "V3080",
+        "lambda_coalesce_write_silent",
+        @"
+class C
+{
+    int M()
+    {
+        string s = null;
+        System.Action a = () => s ??= string.Empty;
+        a();
+        return s.Length;
+    }
+}");
 }

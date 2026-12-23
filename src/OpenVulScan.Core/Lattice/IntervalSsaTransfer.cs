@@ -70,6 +70,9 @@ public sealed class IntervalSsaTransfer : ITransfer<ImmutableDictionary<SsaId, I
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(block);
 
+        foreach (var version in _ssa.UnknownVersionsAt(block))
+            state = state.SetItem(version, IntervalValue.Top);
+
         // Join predecessor states into each φ-result on block entry.
         foreach (var phi in _ssa.PhisAt(block))
         {

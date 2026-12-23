@@ -56,6 +56,15 @@ All notable changes to this project are documented in this file. The format is b
   or field of `this` that a lambda or local function writes is now unknown throughout the enclosing
   method, for every data-flow rule (V3022, V3080, ...). This also drops findings on such a variable
   before the lambda is created.
+- **Fewer false "always true/false" reports** (ovs-5vh). Nothing is taken as known at the start of a
+  `catch`, `when` or `finally`: the `try` block may have stopped anywhere (`bool ok = false; try { Do();
+  ok = true; } catch { } if (ok)`). Writes in `finally` are seen. A field of `this` is unknown after
+  `await`, `yield return`, a call on another object or delegate, a static call that receives `this` or a
+  delegate, a threading primitive (`lock`, `Thread.Sleep`), and a property with a body; `volatile` fields
+  and variables with a `ref` alias are never tracked. Writes whose right-hand side branches
+  (`x += a ? 1 : 2`, `_ok = s != null && s.Length > 0`) are seen. A parameter or field assigned on some
+  paths keeps its unknown entry value on the others. V3022 skips loops with a literal condition
+  (`while (true)`, `do { } while (false)`); V3022 and V3063 skip methods whose body contains `#if`.
 - The commit gate and the Claude Code guard treat the repo-root `dotnet-tools.json` (the manifest
   `dotnet tool install` creates by default since .NET 10) like `.config/dotnet-tools.json`: the gate
   checks the `openvulscan.cli` pin in each manifest present (exit 2 on a mismatch), and both are

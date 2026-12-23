@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -23,9 +24,11 @@ public static class SsaBuilder
         // TrackedKey so that TryGetDefinitionKey can recognise these indirect defs.
         var captureToLocal = BuildCaptureToLocalMap(cfg);
 
-        // A lambda or local function may run at any later call, so a variable it writes has no known
-        // version in this CFG: it is left out of the index, and every reader treats it as unknown.
-        var untracked = KeysWrittenInNestedFunctions(cfg.OriginalOperation);
+        // Variables that can change without a visible write are left out of the index, and every
+        // reader treats them as unknown.
+        var untracked = UntrackableKeys(cfg.OriginalOperation);
+        bool IsTracked(TrackedKey key)
+            => !untracked.Contains(key) && key is not TrackedKey.InstanceField { Field.IsVolatile: true };
 
         // --------- Pass 1: collect def-sites and globals ---------
         var defSites = new Dictionary<TrackedKey, int>();
@@ -41,7 +44,7 @@ public static class SsaBuilder
         }
 
         // Globals: keys with >=2 def-sites (semi-pruned criterion).
-        var globals = new HashSet<TrackedKey>(defSites.Where(kv => kv.Value >= 2 && !untracked.Contains(kv.Key)).Select(kv => kv.Key));
+        var globals = new HashSet<TrackedKey>(defSites.Where(kv => kv.Value >= 2 && IsTracked(kv.Key)).Select(kv => kv.Key));
 
         // --------- Pass 2: versioning + phi placement ---------
         var definitions = ImmutableDictionary.CreateBuilder<IOperation, SsaId>();
@@ -49,9 +52,10 @@ public static class SsaBuilder
         var entryVersions = ImmutableDictionary.CreateBuilder<BasicBlock, ImmutableDictionary<TrackedKey, SsaId>>();
         var phisBuilder = ImmutableDictionary.CreateBuilder<BasicBlock, ImmutableArray<Phi>>();
         var allVersions = new Dictionary<TrackedKey, List<SsaId>>();
+        var unknownVersions = new Dictionary<BasicBlock, List<SsaId>>();
 
         var nextVersion = new Dictionary<TrackedKey, int>();
-        SsaId? TryNewVersion(TrackedKey key) => untracked.Contains(key) ? null : NewVersion(key);
+        SsaId? TryNewVersion(TrackedKey key) => IsTracked(key) ? NewVersion(key) : null;
         SsaId NewVersion(TrackedKey key)
         {
             if (!nextVersion.TryGetValue(key, out var v)) v = 0;
@@ -66,6 +70,7 @@ public static class SsaBuilder
             return id;
         }
 
+        var handlerKeys = defSites.Keys.Where(key => key is not TrackedKey.Capture).ToList();
         var blockOut = new Dictionary<BasicBlock, Dictionary<TrackedKey, SsaId>>();
         var phisToBind = new List<(BasicBlock Block, TrackedKey Key, SsaId Result)>();
 
@@ -79,9 +84,34 @@ public static class SsaBuilder
             foreach (var p in methodSymbol.Parameters)
             {
                 var key = new TrackedKey.Symbol(p);
-                if (TryNewVersion(key) is { } id)
-                    current[key] = id;
+                DefineUnknown(entryBlock, key);
             }
+        }
+
+        // A field has a value on entry too; without it a join would see only the assigned paths.
+        foreach (var key in globals.OfType<TrackedKey.InstanceField>())
+        {
+            DefineUnknown(entryBlock, key);
+        }
+
+        // A version nothing in this method defines: the value on entry, after foreign code, in a handler.
+        void DefineUnknown(BasicBlock block, TrackedKey key)
+        {
+            if (TryNewVersion(key) is not { } id) return;
+            current[key] = id;
+            if (!unknownVersions.TryGetValue(block, out var list))
+            {
+                list = [];
+                unknownVersions[block] = list;
+            }
+
+            list.Add(id);
+        }
+
+        void ForgetWrites(BasicBlock block, ControlFlowRegion region)
+        {
+            foreach (var key in KeysWrittenIn(cfg, region, captureToLocal, current.Keys.Concat(globals)))
+                DefineUnknown(block, key);
         }
 
         entryVersions[entryBlock] = ImmutableDictionary.CreateRange(current);
@@ -110,6 +140,20 @@ public static class SsaBuilder
                 current = new Dictionary<TrackedKey, SsaId>(predOut);
             }
 
+            // The CFG has no edges into a handler. It may run after any part of the try block, a filter
+            // or an inner finally, so nothing is known where it starts.
+            if (StartsHandler(block))
+            {
+                foreach (var key in current.Keys.Concat(handlerKeys).Distinct().ToList())
+                    DefineUnknown(block, key);
+            }
+
+            // Nor does it connect a finally block to the code after it.
+            foreach (var region in block.Predecessors.SelectMany(p => p.FinallyRegions).Distinct())
+            {
+                ForgetWrites(block, region);
+            }
+
             entryVersions[block] = ImmutableDictionary.CreateRange(current);
             if (blockPhis.Count > 0)
             {
@@ -118,7 +162,7 @@ public static class SsaBuilder
 
             foreach (var op in TopLevelBlockOps(block))
             {
-                Walk(op, current, TryNewVersion, definitions, uses, captureToLocal);
+                Walk(op, current, TryNewVersion, key => DefineUnknown(block, key), definitions, uses, captureToLocal);
             }
 
             blockOut[block] = current;
@@ -161,7 +205,8 @@ public static class SsaBuilder
             uses.ToImmutable(),
             entryVersions.ToImmutable(),
             phisBuilder.ToImmutable(),
-            allVersionsImmutable);
+            allVersionsImmutable,
+            unknownVersions.ToImmutableDictionary(kv => kv.Key, kv => kv.Value.ToImmutableArray()));
     }
 
     // --- helpers ---
@@ -193,8 +238,8 @@ public static class SsaBuilder
 
     /// <summary>
     /// Scans the CFG for l-value captures: <c>FlowCaptureOperation(id, LocalRef(x))</c>
-    /// or <c>FlowCaptureOperation(id, ParameterRef(p))</c>.  Returns a map from capture
-    /// ID to the <see cref="TrackedKey"/> of the aliased local or parameter.
+    /// and the same for a parameter or a field of <c>this</c>.  Returns a map from capture
+    /// ID to the <see cref="TrackedKey"/> of the aliased variable.
     /// </summary>
     private static Dictionary<CaptureId, TrackedKey> BuildCaptureToLocalMap(ControlFlowGraph cfg)
     {
@@ -203,13 +248,9 @@ public static class SsaBuilder
         {
             foreach (var op in OperationTree.Enumerate(block))
             {
-                if (op is IFlowCaptureOperation { Value: ILocalReferenceOperation lref } fc1)
+                if (op is IFlowCaptureOperation capture && TrackedKeyOf(capture.Value) is { } key)
                 {
-                    map[fc1.Id] = new TrackedKey.Symbol(lref.Local);
-                }
-                else if (op is IFlowCaptureOperation { Value: IParameterReferenceOperation pref } fc2)
-                {
-                    map[fc2.Id] = new TrackedKey.Symbol(pref.Parameter);
+                    map[capture.Id] = key;
                 }
             }
         }
@@ -234,42 +275,14 @@ public static class SsaBuilder
             // `out var x` argument: the declaration expression is the write site.
             case IDeclarationExpressionOperation { Expression: ILocalReferenceOperation declRef }:
                 return new TrackedKey.Symbol(declRef.Local);
-            case ISimpleAssignmentOperation { Target: ILocalReferenceOperation lref }:
-                return new TrackedKey.Symbol(lref.Local);
-            case ISimpleAssignmentOperation { Target: IParameterReferenceOperation pref }:
-                return new TrackedKey.Symbol(pref.Parameter);
-            case ISimpleAssignmentOperation
-            {
-                Target: IFieldReferenceOperation { Instance: IInstanceReferenceOperation, Field: var field }
-            }:
-                return new TrackedKey.InstanceField(field);
-            // l-value capture target: `FlowCaptureRef(id) = value` where id is an alias for a local/param.
-            case ISimpleAssignmentOperation { Target: IFlowCaptureReferenceOperation capRef }
-                when captureToLocal is not null && captureToLocal.TryGetValue(capRef.Id, out var aliasKey):
-                return aliasKey;
-            case ICompoundAssignmentOperation { Target: ILocalReferenceOperation lref }:
-                return new TrackedKey.Symbol(lref.Local);
-            case ICompoundAssignmentOperation { Target: IParameterReferenceOperation pref }:
-                return new TrackedKey.Symbol(pref.Parameter);
-            case ICompoundAssignmentOperation
-            {
-                Target: IFieldReferenceOperation { Instance: IInstanceReferenceOperation, Field: var field2 }
-            }:
-                return new TrackedKey.InstanceField(field2);
-            case IIncrementOrDecrementOperation { Target: ILocalReferenceOperation lref }:
-                return new TrackedKey.Symbol(lref.Local);
-            case IIncrementOrDecrementOperation { Target: IParameterReferenceOperation pref }:
-                return new TrackedKey.Symbol(pref.Parameter);
-            // `_count++` writes the field like `_count += 1` does (ovs-0td).
-            case IIncrementOrDecrementOperation
-            {
-                Target: IFieldReferenceOperation { Instance: IInstanceReferenceOperation, Field: var field3 }
-            }:
-                return new TrackedKey.InstanceField(field3);
+            case IAssignmentOperation { Target: var target } and not IDeconstructionAssignmentOperation:
+                return TargetKeyOf(target, captureToLocal);
+            case IIncrementOrDecrementOperation { Target: var target }:
+                return TargetKeyOf(target, captureToLocal);
             // `out x`, `ref x`: the callee may write the variable (ovs-0td review). `out var x` is the
             // declaration expression below the argument.
             case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out, Value: var written }
-                when TrackedKeyOf(written) is { } argumentKey:
+                when TargetKeyOf(written, captureToLocal) is { } argumentKey:
                 return argumentKey;
             // Flow captures are ordinary tracked defs: multi-def captures (both arms of ?? / ?:) need
             // distinct versions so phi placement can join them.
@@ -281,43 +294,78 @@ public static class SsaBuilder
     }
 
     /// <summary>
-    /// The locals, parameters and fields of <c>this</c> written inside a lambda or local function below
-    /// <paramref name="root"/>. The CFG shows such a function as an opaque node, so this reads the original tree.
+    /// The locals, parameters and fields of <c>this</c> below <paramref name="root"/> that can change without a
+    /// visible write: those a lambda or local function writes (it may run at any later call, and the CFG shows it
+    /// as an opaque node), and those with another name (<c>ref</c> local, pointer). Reads the original tree.
     /// </summary>
-    private static HashSet<TrackedKey> KeysWrittenInNestedFunctions(IOperation root)
+    private static HashSet<TrackedKey> UntrackableKeys(IOperation root)
     {
         var keys = new HashSet<TrackedKey>();
-        foreach (var function in root.Descendants())
+        foreach (var op in root.Descendants())
         {
-            if (function is not (IAnonymousFunctionOperation or ILocalFunctionOperation)) continue;
-
-            foreach (var op in function.Descendants())
+            switch (op)
             {
-                if (op is IDeconstructionAssignmentOperation deconstruction)
-                    AddDeconstructionTargets(deconstruction.Target, keys);
-                // `s ??= v` is lowered to a plain assignment only in the CFG.
-                else if (op is ICoalesceAssignmentOperation coalesce && TrackedKeyOf(coalesce.Target) is { } target)
-                    keys.Add(target);
-                else if (TryGetDefinitionKey(op) is { } key)
-                    keys.Add(key);
+                case IAnonymousFunctionOperation or ILocalFunctionOperation:
+                    foreach (var inner in op.Descendants())
+                        AddWrittenKeys(inner, keys);
+                    break;
+                case IVariableDeclaratorOperation { Symbol.IsRef: true } alias:
+                    keys.Add(new TrackedKey.Symbol(alias.Symbol));
+                    AddReferencedKeys(alias, keys);
+                    break;
+                case ISimpleAssignmentOperation { IsRef: true } or IAddressOfOperation:
+                    AddReferencedKeys(op, keys);
+                    break;
             }
         }
 
         return keys;
     }
 
-    private static void AddDeconstructionTargets(IOperation target, HashSet<TrackedKey> keys)
+    private static void AddReferencedKeys(IOperation operation, HashSet<TrackedKey> keys)
+    {
+        foreach (var op in operation.Descendants())
+        {
+            if (TrackedKeyOf(op) is { } key)
+                keys.Add(key);
+        }
+    }
+
+    private static void AddWrittenKeys(
+        IOperation op,
+        HashSet<TrackedKey> keys,
+        IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal = null)
+    {
+        if (op is IDeconstructionAssignmentOperation deconstruction)
+            AddDeconstructionTargets(deconstruction.Target, keys, captureToLocal);
+        else if (TryGetDefinitionKey(op, captureToLocal) is { } key)
+            keys.Add(key);
+    }
+
+    private static void AddDeconstructionTargets(
+        IOperation target,
+        HashSet<TrackedKey> keys,
+        IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal)
     {
         if (target is ITupleOperation tuple)
         {
             foreach (var element in tuple.Elements)
-                AddDeconstructionTargets(element, keys);
+                AddDeconstructionTargets(element, keys, captureToLocal);
         }
-        else if (TrackedKeyOf(target) is { } key)
+        else if (TargetKeyOf(target, captureToLocal) is { } key)
         {
             keys.Add(key);
         }
     }
+
+    /// <summary>
+    /// The key a write to <paramref name="target"/> defines. When the right-hand side branches, the CFG
+    /// captures the target first and the write goes to the capture reference.
+    /// </summary>
+    private static TrackedKey? TargetKeyOf(IOperation target, IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal)
+        => target is IFlowCaptureReferenceOperation capture && captureToLocal is not null
+            ? captureToLocal.GetValueOrDefault(capture.Id)
+            : TrackedKeyOf(target);
 
     /// <summary>The key of a tracked variable reference: a local, a parameter or a field of <c>this</c>.</summary>
     private static TrackedKey? TrackedKeyOf(IOperation operation) => operation switch
@@ -336,6 +384,7 @@ public static class SsaBuilder
         IOperation target,
         Dictionary<TrackedKey, SsaId> current,
         Func<TrackedKey, SsaId?> newVersion,
+        Action<TrackedKey> defineUnknown,
         ImmutableDictionary<IOperation, SsaId>.Builder definitions,
         ImmutableDictionary<(IOperation, TrackedKey), SsaId>.Builder uses,
         IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal)
@@ -344,18 +393,18 @@ public static class SsaBuilder
         {
             case ITupleOperation tuple:
                 foreach (var element in tuple.Elements)
-                    DefineDeconstructionTargets(element, current, newVersion, definitions, uses, captureToLocal);
+                    DefineDeconstructionTargets(element, current, newVersion, defineUnknown, definitions, uses, captureToLocal);
                 break;
             case IDeclarationExpressionOperation declaration:
-                DefineDeconstructionTargets(declaration.Expression, current, newVersion, definitions, uses, captureToLocal);
+                DefineDeconstructionTargets(declaration.Expression, current, newVersion, defineUnknown, definitions, uses, captureToLocal);
                 break;
             case IDiscardOperation:
                 break;
             default:
-                if (TrackedKeyOf(target) is { } key)
+                if (TargetKeyOf(target, captureToLocal) is { } key)
                     RegisterDef(target, key, current, newVersion, definitions);
                 else
-                    Walk(target, current, newVersion, definitions, uses, captureToLocal);
+                    Walk(target, current, newVersion, defineUnknown, definitions, uses, captureToLocal);
                 break;
         }
     }
@@ -384,6 +433,7 @@ public static class SsaBuilder
         IOperation op,
         Dictionary<TrackedKey, SsaId> current,
         Func<TrackedKey, SsaId?> newVersion,
+        Action<TrackedKey> defineUnknown,
         ImmutableDictionary<IOperation, SsaId>.Builder definitions,
         ImmutableDictionary<(IOperation, TrackedKey), SsaId>.Builder uses,
         IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal = null)
@@ -394,41 +444,41 @@ public static class SsaBuilder
         // IFlowCaptureOperation is handled here too (via TryGetDefinitionKey).
         if (op is IDeconstructionAssignmentOperation deconstruction)
         {
-            Walk(deconstruction.Value, current, newVersion, definitions, uses, captureToLocal);
-            DefineDeconstructionTargets(deconstruction.Target, current, newVersion, definitions, uses, captureToLocal);
+            Walk(deconstruction.Value, current, newVersion, defineUnknown, definitions, uses, captureToLocal);
+            DefineDeconstructionTargets(deconstruction.Target, current, newVersion, defineUnknown, definitions, uses, captureToLocal);
             return;
         }
 
         var defKey = TryGetDefinitionKey(op, captureToLocal);
         if (defKey is not null)
         {
-            WalkChildren(op, current, newVersion, definitions, uses, captureToLocal);
+            WalkChildren(op, current, newVersion, defineUnknown, definitions, uses, captureToLocal);
             RegisterDef(op, defKey, current, newVersion, definitions);
             return;
         }
 
-        // this-accessing invocations: argument reads bind pre-kill versions,
-        // then all tracked instance fields are killed (callee may mutate them).
-        if (IsThisAccessingInvocation(op))
+        // Foreign code: argument reads bind pre-kill versions, then all tracked instance
+        // fields are killed (that code may mutate them).
+        if (MayRunForeignCode(op))
         {
-            WalkChildren(op, current, newVersion, definitions, uses, captureToLocal);
+            WalkChildren(op, current, newVersion, defineUnknown, definitions, uses, captureToLocal);
             var fieldKeysSnapshot = current.Keys.OfType<TrackedKey.InstanceField>().ToList();
             foreach (var key in fieldKeysSnapshot)
             {
-                if (newVersion(key) is { } id)
-                    current[key] = id;
+                defineUnknown(key);
             }
             return;
         }
 
         RecordUse(op, current, uses, captureToLocal);
-        WalkChildren(op, current, newVersion, definitions, uses, captureToLocal);
+        WalkChildren(op, current, newVersion, defineUnknown, definitions, uses, captureToLocal);
     }
 
     private static void WalkChildren(
         IOperation op,
         Dictionary<TrackedKey, SsaId> current,
         Func<TrackedKey, SsaId?> newVersion,
+        Action<TrackedKey> defineUnknown,
         ImmutableDictionary<IOperation, SsaId>.Builder definitions,
         ImmutableDictionary<(IOperation, TrackedKey), SsaId>.Builder uses,
         IReadOnlyDictionary<CaptureId, TrackedKey>? captureToLocal = null)
@@ -436,7 +486,7 @@ public static class SsaBuilder
         foreach (var child in op.ChildOperations)
         {
             if (child is null) continue;
-            Walk(child, current, newVersion, definitions, uses, captureToLocal);
+            Walk(child, current, newVersion, defineUnknown, definitions, uses, captureToLocal);
         }
     }
 
@@ -502,33 +552,77 @@ public static class SsaBuilder
         }
     }
 
-    private static bool IsThisAccessingInvocation(IOperation op)
+    /// <summary>Whether <paramref name="block"/> is the first block of a catch, filter or finally.</summary>
+    private static bool StartsHandler(BasicBlock block)
     {
-        if (op is IInvocationOperation inv)
+        for (var region = block.EnclosingRegion; region is not null && region.FirstBlockOrdinal == block.Ordinal; region = region.EnclosingRegion)
         {
-            if (inv.TargetMethod.IsStatic)
-            {
-                // Static method without `this` passed as argument → safe.
-                foreach (var arg in inv.Arguments)
-                {
-                    if (arg.Value is IInstanceReferenceOperation)
-                        return true;
-                }
-                return false;
-            }
-            // Instance method: if receiver is `this` or implicit `this`, it can mutate fields.
-            return inv.Instance is IInstanceReferenceOperation or null;
+            if (region.Kind is ControlFlowRegionKind.Catch or ControlFlowRegionKind.Filter or ControlFlowRegionKind.Finally)
+                return true;
         }
-        if (op is IObjectCreationOperation create)
-        {
-            foreach (var arg in create.Arguments)
-            {
-                if (arg.Value is IInstanceReferenceOperation)
-                    return true;
-            }
-            return false;
-        }
+
         return false;
     }
 
+    /// <summary>The <paramref name="candidates"/> that code in <paramref name="region"/> may write.</summary>
+    private static List<TrackedKey> KeysWrittenIn(
+        ControlFlowGraph cfg,
+        ControlFlowRegion region,
+        IReadOnlyDictionary<CaptureId, TrackedKey> captureToLocal,
+        IEnumerable<TrackedKey> candidates)
+    {
+        var written = new HashSet<TrackedKey>();
+        var foreignCode = false;
+        for (var ordinal = region.FirstBlockOrdinal; ordinal <= region.LastBlockOrdinal; ordinal++)
+        {
+            foreach (var op in OperationTree.Enumerate(cfg.Blocks[ordinal]))
+            {
+                AddWrittenKeys(op, written, captureToLocal);
+                foreignCode |= MayRunForeignCode(op);
+            }
+        }
+
+        return candidates.Distinct()
+            .Where(key => written.Contains(key) || (foreignCode && key is TrackedKey.InstanceField))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Whether <paramref name="op"/> hands control to code that may write the fields of <c>this</c>: a call on an
+    /// object or delegate, a static call or constructor that receives <c>this</c> or a delegate, a threading
+    /// primitive, a property with a body, <c>await</c>, <c>yield</c>. Getters of other objects and other static
+    /// calls are taken as safe.
+    /// </summary>
+    private static bool MayRunForeignCode(IOperation op) => op switch
+    {
+        IAwaitOperation or IDynamicInvocationOperation => true,
+        IReturnOperation { Kind: OperationKind.YieldReturn } => true,
+        // Monitor.Enter, Thread.Sleep, Volatile.Read: another thread's writes become visible.
+        IInvocationOperation { TargetMethod: { IsStatic: true } method } call =>
+            method.ContainingNamespace?.ToDisplayString() == "System.Threading" || call.Arguments.Any(CanCallBack),
+        // string, int and other primitive receivers hold no reference to this object.
+        IInvocationOperation { Instance.Type.SpecialType: >= SpecialType.System_Boolean and <= SpecialType.System_String } => false,
+        IInvocationOperation => true,
+        IObjectCreationOperation create => create.Arguments.Any(CanCallBack),
+        IAssignmentOperation { Target: IPropertyReferenceOperation target } => !IsAutoProperty(target.Property),
+        IIncrementOrDecrementOperation { Target: IPropertyReferenceOperation target } => !IsAutoProperty(target.Property),
+        IPropertyReferenceOperation { Instance: IInstanceReferenceOperation } read => !IsAutoProperty(read.Property),
+        _ => false,
+    };
+
+    /// <summary>Whether the argument passes a delegate or <c>this</c> itself, not just a member read from it.</summary>
+    private static bool CanCallBack(IArgumentOperation argument)
+        => OperationTree.Enumerate(argument.Value).Any(op =>
+            op.Type?.TypeKind == TypeKind.Delegate
+            || op is IInstanceReferenceOperation { Parent: not (IMemberReferenceOperation or IInvocationOperation) });
+
+    /// <summary>A property whose accessors have no body, so that using it runs no other code.</summary>
+    private static bool IsAutoProperty(IPropertySymbol property)
+        => property is { IsVirtual: false, IsOverride: false, IsAbstract: false, IsIndexer: false }
+            && IsBodiless(property.GetMethod) && IsBodiless(property.SetMethod);
+
+    private static bool IsBodiless(IMethodSymbol? accessor)
+        => accessor is null
+            || (!accessor.DeclaringSyntaxReferences.IsEmpty && accessor.DeclaringSyntaxReferences.All(reference =>
+                reference.GetSyntax() is AccessorDeclarationSyntax { Body: null, ExpressionBody: null }));
 }

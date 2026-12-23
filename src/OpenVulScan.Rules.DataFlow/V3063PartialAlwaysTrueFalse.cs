@@ -39,7 +39,8 @@ public sealed class V3063PartialAlwaysTrueFalse : DataFlowRule<ImmutableDictiona
 
         var value = ConstantSsaEvaluator.Evaluate(operation, state, context.SsaIndex);
 
-        if (value.Kind == LatticeElementKind.Const && value.Value is bool boolValue)
+        if (value.Kind == LatticeElementKind.Const && value.Value is bool boolValue
+            && !ConditionalCode.IsInBodyOf(operation.Syntax))
         {
             var diagnostic = Diagnostic.Create(
                 s_descriptor,

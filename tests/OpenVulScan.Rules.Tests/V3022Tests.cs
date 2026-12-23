@@ -474,6 +474,106 @@ class C
         Assert.Equal(["Expression is always true"], Messages(source));
     }
 
+    // ovs-5vh: the handler may run after any part of the try block.
+    [Theory]
+    [InlineData("class C { void Do() { } void M() { bool ok = false; try { Do(); ok = true; } catch (System.IO.IOException) { } if (ok) { } } }")]
+    [InlineData("class C { void Do() { } void M() { bool ok = false; try { Do(); ok = true; } catch { if (ok) { } } } }")]
+    [InlineData("class C { void Do() { } void M() { int n = 0; try { n = 1; Do(); n = 2; } catch { } if (n == 2) { } } }")]
+    [InlineData("class C { void Do() { } void M() { int x = 0; try { Do(); } finally { x = 1; } if (x == 0) { } } }")]
+    [InlineData("class C { void Do() { } void M() { bool ok = false; try { Do(); ok = true; } finally { if (ok) { } } } }")]
+    [InlineData("class C { int _n; void Do() { } void M() { _n = 0; try { Do(); _n = 1; } catch { } if (_n == 1) { } } }")]
+    public void HandlersSeeAnyPartOfTheTry(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
+    // Other code can run and write the field in between.
+    [Theory]
+    [InlineData("using System; using System.Threading.Tasks; class C { bool _c; async Task M() { _c = false; await Task.Delay(1); if (_c) { } } }")]
+    [InlineData("class D { public void Run() { } } class C { bool _c; void M(D d) { _c = false; d.Run(); if (_c) { } } }")]
+    [InlineData("class D { public int P { get => 0; set { } } } class C { bool _c; void M(D d) { _c = false; d.P = 1; if (_c) { } } }")]
+    [InlineData("class C { bool _c; int P { get { _c = true; return 1; } } void M() { _c = false; var p = P; if (_c) { } } }")]
+    [InlineData("using System; using System.Threading.Tasks; class C { bool _c; void M(Action a) { _c = false; a(); if (_c) { } } }")]
+    [InlineData("using System.Collections.Generic; class C { bool _c; IEnumerable<int> M() { _c = false; yield return 1; if (_c) { } } }")]
+    public void FieldsAreUnknownAfterForeignCode(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
+    [Theory]
+    // A parameter's entry value is unknown and takes part in the join.
+    [InlineData("class C { void M(int p, bool a, bool b) { if (a) { p = 1; } else if (b) { p = 1; } if (p == 1) { } } }")]
+    [InlineData("class C { int _n; void M(bool a, bool b) { if (a) { _n = 1; } else if (b) { _n = 1; } if (_n == 1) { } } }")]
+    [InlineData("class C { void Do() { } void M(int p, bool a) { if (p == 5) { Do(); } else if (a) { p = 5; } else if (p == 6) { p = 5; } if (p == 5) { } } }")]
+    [InlineData("class C { void Do() { } void M(int p, bool a, bool b) { if (a) { p = 1; p = 5; } else if (b) { return; } if (p == 6) { Do(); } else if (p == 5) { Do(); } if (p == 5) { } } }")]
+    [InlineData("class C { int _n; void Do() { } void M(bool a) { _n = 1; if (a) { Do(); } else { _n = 1; } if (_n == 1) { } } }")]
+    // Intended loops.
+    [InlineData("class C { void Do() { } void M() { while (true) { Do(); } } }")]
+    [InlineData("class C { void Do() { } void M() { do { Do(); } while (false); } }")]
+    [InlineData("class C { void Do() { } void M() { for (; true;) { Do(); } } }")]
+    // The other build configuration assigns another value.
+    [InlineData("class C { void M() { bool v = false;\n#if DEBUG_X\n v = true;\n#endif\n if (v) { } } }")]
+    [InlineData("#define DEBUG_X\nclass C { void M() { bool v = false;\n#if DEBUG_X\n v = true;\n#endif\n if (v) { } } }")]
+    public void UnknownOrIntendedConditionsAreNotReported(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
+    [Theory]
+    // Neither the try nor the finally block writes x.
+    [InlineData("class C { void Do() { } void M() { int x = 1; x = 0; try { Do(); } finally { Do(); } if (x == 0) { } } }")]
+    [InlineData("class D { public int P { get; set; } } class C { int _n; int Q { get; set; } void M(D d) { _n = 0; d.P = Q; if (_n == 0) { } } }")]
+    [InlineData("class C { int _n; void M(string s) { _n = 0; s.Trim(); if (_n == 0) { } } }")]
+    public void KnownConstantsAreStillReported(string source)
+    {
+        Assert.Equal(["Expression is always true"], Messages(source));
+    }
+
+    // ovs-5vh review: nothing is known at the start of a handler.
+    [Theory]
+    [InlineData("class C { void Do() { } int Get() => 1; void M(bool a) { int x = 0; try { Do(); } catch { if (a) x = 1; if (x == 1) { } } } }")]
+    [InlineData("class C { void Do() { } int Get() => 1; void M() { int code = 0; try { Do(); return; } catch (System.IO.IOException) { code = 1; } catch (System.Exception) { } if (code == 1) { } } }")]
+    [InlineData("class C { void Do() { } int Get() => 1; void M() { int n = 0; n = Get(); try { Do(); } catch { if (n == 5) { Do(); } if (n == 5) { } } } }")]
+    [InlineData("class C { void Do() { } int Get() => 1; void M() { int x = 0; try { try { x = 5; Do(); } finally { x = 6; } } catch when (x == 5) { if (x == 5) { } } } }")]
+    [InlineData("class C { void Do() { } int Get() => 1; static bool Set(out int v) { v = 1; return false; } void M() { int x = 0; x = 0; try { Do(); } catch (System.IO.IOException) when (Set(out x)) { return; } catch { if (x == 0) { } } } }")]
+    [InlineData("class C { void Do() { } int Get() => 1; void M() { int x = 0; try { x = 1; Do(); x = 0; } catch { while (x == 0) { Do(); } } } }")]
+    public void NothingIsKnownInHandlers(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
+    [Theory]
+    // Other threads.
+    [InlineData("class C { bool _i; readonly object _l = new(); static bool Load() => true; void M() { if (!_i) { lock (_l) { if (!_i) { _i = true; if (!Load()) _i = false; } } } } }")]
+    [InlineData("class C { bool _s; void M() { _s = false; System.Threading.Thread.Sleep(100); if (_s) { } } }")]
+    [InlineData("class C { volatile bool _s; void M() { _s = false; if (_s) { } } }")]
+    // Calls that can come back to this object.
+    [InlineData("class C { bool _c; void M(System.IDisposable d) { _c = false; d.Dispose(); if (_c) { } } }")]
+    [InlineData("class C { bool _c; void M(System.IDisposable d) { using (d) { _c = false; } if (_c) { } } }")]
+    [InlineData("class C { bool _c; int P { get => field; set { field = value; _c = true; } } void M() { _c = false; P = 1; if (_c) { } } }")]
+    [InlineData("class C { bool _c; void SetC() { _c = true; } static void Run(System.Action a) => a(); void M() { _c = false; Run(SetC); if (_c) { } } }")]
+    [InlineData("class C { bool _c; void SetC() { _c = true; } static void Run(params object[] a) => ((C)a[0]).SetC(); void M() { _c = false; Run(this, 1); if (_c) { } } }")]
+    [InlineData("class C { bool _c; void M(dynamic d) { _c = false; d.Run(); if (_c) { } } }")]
+    [InlineData("class D { public int P { get => 0; set { } } } class C { bool _c; void M(D d) { _c = false; d.P++; if (_c) { } } }")]
+    public void FieldsAreUnknownAfterReentrantCode(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
+    [Theory]
+    // A branching right-hand side makes the CFG capture the target first.
+    [InlineData("class C { bool _ok; void M(string s, bool a) { _ok = false; if (a) { _ok = true; return; } _ok = s != null && s.Length > 0; if (_ok) { } } }")]
+    [InlineData("class C { void M(bool a) { int x = 0; x = 0; x += a ? 1 : 2; if (x == 0) { } } }")]
+    [InlineData("class C { static void Set(out int v, int w) { v = w; } void M(bool a) { int x = 0; x = 0; Set(out x, a ? 1 : 2); if (x == 0) { } } }")]
+    [InlineData("class C { void M(bool a) { int x = 0; x = 0; (x, _) = (a ? 1 : 2, 0); if (x == 0) { } } }")]
+    // Another name for the same variable.
+    [InlineData("class C { void M() { int x = 0; ref int r = ref x; r = 1; if (x == 0) { } } }")]
+    [InlineData("class C { void M(int[] a) { ref int r = ref a[0]; r = 1; a[0] = 2; if (r == 1) { } } }")]
+    public void IndirectWritesAreSeen(string source)
+    {
+        Assert.Empty(Messages(source));
+    }
+
     [Fact]
     public void EqualityEdgeKeepsTheVariableType()
     {

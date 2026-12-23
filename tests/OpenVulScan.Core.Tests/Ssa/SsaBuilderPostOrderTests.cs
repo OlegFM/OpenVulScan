@@ -38,8 +38,8 @@ class C
                          || !ReferenceEquals(parent.Target, f));
 
         Assert.Equal(index.DefinitionAt(assign), index.UseAt(read, key));
-        // Versions: v0 seed def, v1 RHS kill, v2 the second assignment's def.
-        Assert.Equal(3, index.AllVersions(key).Count);
+        // Versions: v0 on entry, v1 seed def, v2 RHS kill, v3 the second assignment's def.
+        Assert.Equal(4, index.AllVersions(key).Count);
     }
 
     [Fact]

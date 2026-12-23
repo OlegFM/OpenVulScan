@@ -71,6 +71,9 @@ public sealed class ConstantSsaTransfer : ITransfer<ImmutableDictionary<SsaId, C
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(block);
 
+        foreach (var version in _ssa.UnknownVersionsAt(block))
+            state = state.SetItem(version, ConstantLatticeValue.Top);
+
         // Join predecessor states into each φ-result on block entry.
         foreach (var phi in _ssa.PhisAt(block))
         {

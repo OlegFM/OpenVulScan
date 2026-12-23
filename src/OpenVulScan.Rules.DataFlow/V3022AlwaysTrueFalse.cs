@@ -39,7 +39,8 @@ public sealed class V3022AlwaysTrueFalse : DataFlowRule<ImmutableDictionary<SsaI
 
         var value = ConstantSsaEvaluator.Evaluate(operation, state, context.SsaIndex);
 
-        if (value.Kind == LatticeElementKind.Const && value.Value is bool boolValue)
+        if (value.Kind == LatticeElementKind.Const && value.Value is bool boolValue
+            && !IsIntendedLoop(operation.Syntax) && !ConditionalCode.IsInBodyOf(operation.Syntax))
         {
             var diagnostic = Diagnostic.Create(
                 s_descriptor,
@@ -48,6 +49,23 @@ public sealed class V3022AlwaysTrueFalse : DataFlowRule<ImmutableDictionary<SsaI
 
             context.ReportDiagnostic(diagnostic);
         }
+    }
+
+    /// <summary><c>while (true)</c>, <c>for (; true;)</c>, <c>do { } while (true)</c> and <c>do { } while (false)</c>.</summary>
+    private static bool IsIntendedLoop(SyntaxNode condition)
+    {
+        var parent = condition.Parent;
+        while (parent is ParenthesizedExpressionSyntax)
+        {
+            parent = parent.Parent;
+        }
+
+        return condition.Kind() switch
+        {
+            SyntaxKind.TrueLiteralExpression => parent is WhileStatementSyntax or ForStatementSyntax or DoStatementSyntax,
+            SyntaxKind.FalseLiteralExpression => parent is DoStatementSyntax,
+            _ => false,
+        };
     }
 
     private static bool IsTopLevelCondition(IOperation operation)

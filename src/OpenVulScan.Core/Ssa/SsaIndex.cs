@@ -13,19 +13,22 @@ public sealed class SsaIndex
     private readonly ImmutableDictionary<BasicBlock, ImmutableArray<Phi>> _phis;
     private readonly ImmutableDictionary<TrackedKey, ImmutableArray<SsaId>> _allVersions;
     private readonly ImmutableDictionary<SsaId, IOperation> _defSites;
+    private readonly ImmutableDictionary<BasicBlock, ImmutableArray<SsaId>> _unknownVersions;
 
     internal SsaIndex(
         ImmutableDictionary<IOperation, SsaId> definitions,
         ImmutableDictionary<(IOperation, TrackedKey), SsaId> uses,
         ImmutableDictionary<BasicBlock, ImmutableDictionary<TrackedKey, SsaId>> entryVersions,
         ImmutableDictionary<BasicBlock, ImmutableArray<Phi>> phis,
-        ImmutableDictionary<TrackedKey, ImmutableArray<SsaId>> allVersions)
+        ImmutableDictionary<TrackedKey, ImmutableArray<SsaId>> allVersions,
+        ImmutableDictionary<BasicBlock, ImmutableArray<SsaId>> unknownVersions)
     {
         _definitions = definitions;
         _uses = uses;
         _entryVersions = entryVersions;
         _phis = phis;
         _allVersions = allVersions;
+        _unknownVersions = unknownVersions;
         _defSites = definitions.ToImmutableDictionary(kv => kv.Value, kv => kv.Key);
     }
 
@@ -34,7 +37,8 @@ public sealed class SsaIndex
         ImmutableDictionary<(IOperation, TrackedKey), SsaId>.Empty,
         ImmutableDictionary<BasicBlock, ImmutableDictionary<TrackedKey, SsaId>>.Empty,
         ImmutableDictionary<BasicBlock, ImmutableArray<Phi>>.Empty,
-        ImmutableDictionary<TrackedKey, ImmutableArray<SsaId>>.Empty);
+        ImmutableDictionary<TrackedKey, ImmutableArray<SsaId>>.Empty,
+        ImmutableDictionary<BasicBlock, ImmutableArray<SsaId>>.Empty);
 
     public SsaId? DefinitionAt(IOperation op)
     {
@@ -69,6 +73,19 @@ public sealed class SsaIndex
     {
         ArgumentNullException.ThrowIfNull(key);
         return _allVersions.TryGetValue(key, out var arr)
+            ? (IReadOnlyList<SsaId>)arr
+            : ImmutableArray<SsaId>.Empty;
+    }
+
+    /// <summary>
+    /// The versions that start in <paramref name="block"/> with a value this method does not define:
+    /// parameters and fields on entry, fields after foreign code, variables in an exception handler.
+    /// A transfer binds them to ⊤ on block entry; left out of the state, they would drop out of a φ join.
+    /// </summary>
+    public IReadOnlyList<SsaId> UnknownVersionsAt(BasicBlock block)
+    {
+        ArgumentNullException.ThrowIfNull(block);
+        return _unknownVersions.TryGetValue(block, out var arr)
             ? (IReadOnlyList<SsaId>)arr
             : ImmutableArray<SsaId>.Empty;
     }

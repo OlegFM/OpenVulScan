@@ -45,6 +45,18 @@ class C
     }
 
     [Fact]
+    public void ConditionalCompilationIsNotReported()
+    {
+        // Another build configuration assigns another value.
+        var compilation = CreateTestCompilation(
+            "class C { void M(bool a) { bool v = false;\n#if DEBUG_X\n v = true;\n#endif\n if (a && v) { } } }");
+        var dispatcher = new DataFlowRuleDispatcher<ImmutableDictionary<SsaId, ConstantLatticeValue>>(
+            new[] { new V3063PartialAlwaysTrueFalse() }, compilation);
+
+        Assert.Empty(dispatcher.Run(CancellationToken.None));
+    }
+
+    [Fact]
     public void FalseInOrExpressionDetected()
     {
         var source = @"
